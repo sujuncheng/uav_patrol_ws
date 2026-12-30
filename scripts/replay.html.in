@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>低空巡防飞行回放</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6f7;color:#102e40;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif;margin:0}
+main{max-width:980px;margin:26px auto;padding:0 18px}header{display:flex;justify-content:space-between;align-items:center;gap:15px}
+h1{font-size:clamp(21px,3.5vw,30px);margin:5px 0 0}h2{font-size:18px;margin:0 0 12px}p{margin:6px 0 16px;color:#506476}
+.tag{font-weight:650;background:#d8eee9;color:#0f6358;padding:6px 12px;border-radius:5px;white-space:nowrap}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+section,aside{background:white;padding:18px;border:1px solid #dae3e7;border-radius:12px;min-width:0}
+svg{display:block;width:100%;max-height:60vh}svg text{font-size:13px;fill:#16394d;font-weight:600;text-anchor:middle;paint-order:stroke;stroke:#fff;stroke-width:3px}
+button{cursor:pointer;color:inherit;border:0;font:inherit;background:none;padding:7px 10px;border-radius:6px}
+button:hover{background:#e9f1f6}#toggle{background:#153e52;color:white;min-width:65px}
+.controls{display:flex;align-items:center;gap:10px;margin-top:10px}input{min-width:50px;flex:1;accent-color:#0b837c}
+b,#time{font-variant-numeric:tabular-nums}#status{color:#16675d;margin-top:12px}
+#list button{width:100%;display:flex;justify-content:space-between;text-align:left;font-size:14px;gap:6px}
+#list .selected{background:#def3ed}small{display:block;color:#506476;margin-top:12px}
+@media(max-width:720px){.layout{grid-template-columns:1fr}main{margin-top:12px}section,aside{padding:12px}.tag{font-size:12px}#list button{padding:9px}}
+.details{margin-top:16px}.details h2{margin-bottom:4px}.details small{margin:0 0 12px}
+#samples{display:grid;gap:10px}
+#samples{grid-template-columns:repeat(5,minmax(0,1fr))}
+dialog{border:0;border-radius:10px;text-align:center;max-width:96vw}
+dialog::backdrop{background:#0b263ad6}
+#preview{display:block;max-width:min(86vw,640px);max-height:72vh;margin:10px auto}
+#samples button{padding:8px 4px;background:#f3f7f9;font-size:14px}#samples button:hover{background:#dceeea}
+#samples svg,#samples img{display:block;width:94%;margin:5px auto;border-radius:4px}
+#samples span{display:block;color:#126652;font-variant-numeric:tabular-nums}
+#rate{min-width:0;border:0;background:#eef4f5;border-radius:5px;color:#153e52;padding:6px 4px}
+@media(max-width:720px){#samples{grid-template-columns:repeat(3,minmax(0,1fr))}.controls{gap:6px;font-size:14px}}
+@media(max-width:420px){#samples{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<main>
+<header><h1>低空巡防飞行回放</h1><span id="mode" class="tag">ROS 本地仿真</span></header>
+<p id="headline"></p>
+<div class="layout"><section>
+<svg viewBox="-31 -30 562 564" role="img" aria-label="五米见方的赛场和无人机轨迹，左下角为原点，上北下南">
+<rect width="500" height="500" fill="#f9fbfc" stroke="#74909b" stroke-width="2"/>
+<g id="map"></g><polyline id="past" fill="none" stroke="#8196a1" stroke-dasharray="5 4" stroke-width="2"/>
+<polyline id="route" fill="none" stroke="#007364" stroke-width="3.4" stroke-linejoin="round"/>
+<g id="craft"><circle id="body" stroke="#132e44" fill="#13334a22" stroke-width="1.5"/>
+<path d="M14 0L-9 -9L-4 0L-9 9Z" fill="#162b43" stroke="white" stroke-width="1.6"/></g>
+</svg>
+<div class="controls"><button id="toggle">播放</button><select id="rate" aria-label="播放速度"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select><input id="slider" type="range" min="0" step=".025" aria-label="发令后秒数"><b id="time"></b></div>
+<div id="status"></div></section>
+<aside><h2>关键事件</h2><div id="list"></div>
+<small>点击事件可定位到对应时刻。深绿色为已飞轨迹，虚线为后续轨迹，箭头指向机头。坐标与高度以米计，时间自发令起算。</small>
+</aside></div>
+<section class="details">
+<h2>识别留档</h2><small>缩略图来自机载识别时保存的原始合成帧。点击可查看大图，并将时间轴定位到曝光时刻。</small>
+<dialog id="viewer"><b id="caption"></b><img id="preview" alt="合成相机识别原帧"><form method="dialog"><button>关闭</button></form></dialog>
+<div id="samples"></div>
+</section>
+<small>仅用于复核本地合成传感器测试。估分依据采样轨迹、配置的机体外廓和停桨信号，实际成绩由裁判认定。</small>
+</main>
+<script>
+const {report:r,field:f,track:a,events:e}=__FLIGHT_DATA__;
+const $=id=>document.getElementById(id), seconds=v=>v.toFixed(2)+' s';
+const ns="http://www.w3.org/2000/svg",x=v=>100*v,y=v=>500-100*v,deg=v=>v*180/Math.PI;
+function add(t,obj){let el=document.createElementNS(ns,t);for(let k in obj)el.setAttribute(k,obj[k]);$('map').append(el);return el}
+const line=(x1,y1,x2,y2,stroke,width)=>add('line',{x1,y1,x2,y2,stroke,'stroke-width':width});
+function text(x,y,s){add("text",{x,y}).textContent=s}
+function disk(X,Y,R,color){return add("circle",{cx:x(X),cy:y(Y),r:x(R),fill:color})}
+for(let i=0;i<=5;i++){
+ if(i>0&&i<5){line(x(i),0,x(i),500,'#dfe7ea',1);line(0,y(i),500,y(i),'#dfe7ea',1)}
+ text(x(i),521,i);text(-15,y(i)+4,i)
+}
+text(465,-9,"↑ 北");
+f.columns.forEach(([u,v],i)=>{add("rect",{x:x(u)-10,y:y(v)-10,width:20,height:20,fill:"#566b80"});text(x(u),y(v)-15,'T'+(i+1))});
+const {start,qr,circles,walls,rail_center:[rx,ry]}=f.public;
+disk(...start,.30,'#bcd9f6');text(x(start[0]),y(start[1])+5,'H');
+add('rect',{x:x(qr[0])-30,y:y(qr[1])-30,width:60,height:60,fill:'#d3e2e7'});text(x(qr[0]),y(qr[1])+5,'任务码');
+for(const w of Object.values(walls)){
+ const u=x(w.x),v=y(w.door_y);
+ line(u,y(w.south_y+3.4),u,v-50,'#536878',6);line(u,v+50,u,y(w.south_y),'#536878',6);line(u,v-50,u,v+50,'#eba348',2);
+}
+for(const [key,[u,v]] of Object.entries(circles)){
+ const q=disk(u,v,.5,"#d9f1e7");q.setAttribute("stroke","#29826a");q.setAttribute("stroke-dasharray","6 4");
+ const [mx,my]=f.markers[key];add('rect',{x:x(mx)-20,y:y(my)-20,width:40,height:40,stroke:'#467d77',fill:'none'});
+ text(x(u),y(v)-32,key==='north'?'北圆':'南圆')
+}
+line(x(rx),y(ry+.75),x(rx),y(ry-.75),'#adc4c8',6);
+const kind={person:"人员",airport:"机场",port:"港口",parking:"停车场",fire:"火焰"};
+for(let [k,[u,v]] of Object.entries(f.targets)){
+ if(k==="person")continue;
+ for(let [rd,c] of [[.3,"#83c5c3"],[.24,"#cee3e7"],[.18,"white"]])disk(u,v,rd,c);
+ text(x(u),y(v)+4,kind[k])
+}
+text(x(rx)+40,y(ry)+4,'人员');
+const person=disk(rx,ry,.30,'#f1b84b'),payload={fire:'消防',relay:'中继',aid:'急救'};
+const label=t=>({takeoff:'自主起飞',task_code:'识别任务码',door_pass:'通过'+(t.wall===1?'左':'右')+'门',bypass:'绕行',release:payload[t.payload]+'投放 · '+Math.round(r.drop_error_m[t.payload]*1000)+' mm',landing_marker:'识别降落标记',request_land:'请求降落',touchdown:'抵近地面'})[t.event];
+const title=r.scene.task+'　|　落点距圆心 '+Math.round(r.landing_offset_m*1000)+' mm · 降落 '+r.estimate.landing+' 分　|　';
+if(r.sitl)$('mode').textContent='PX4 SITL · 合成场景';
+$('headline').textContent=title+'停桨 '+seconds(r.stopped)+'　|　估分 '+r.estimate.total;
+const states={TAKEOFF:'起飞',APPROACH:'对准入口',CROSS:'穿越',QR:'扫码',BYPASS:'绕行',SEARCH:'巡检与识别',TRACK:'跟踪滑轨',MARKER:'定位降落圆',DESCEND:'下降',SCAN:'搜索门环',EXIT:'离开门环',FINISH:'终点进近',RECOVER:'补穿',LAND:'降落',DONE:'等待停桨'};
+// Draw labels last so the track does not hide place names.
+for(const node of Array.from($('map').querySelectorAll('text'))) $('craft').before(node);
+const points=a.map(s=>x(s[1])+','+y(s[2]));$('past').setAttribute('points',points.join(' '));
+$('slider').max=r.stopped;$('body').setAttribute("r",100*f.radius);
+let now=r.stopped,playing=false,previous=0;
+const buttons=[];
+for(const t of e.concat([{time:r.stopped,event:'stopped'}])){
+ let name=t.event==='stopped'?'停桨确认':label(t);if(!name)continue;
+ let b=document.createElement('button'),time=document.createElement('b');
+ b.textContent=name;time.textContent=seconds(t.time);b.append(time);
+ b.onclick=()=>{pause();draw(t.time)};$('list').append(b);buttons.push([b,t.time])
+}
+function draw(t){
+ now=Math.min(r.stopped,t);$('slider').value=now;$('time').textContent=seconds(now);
+ let i=0;while(i<a.length-1&&a[i+1][0]<=now)i++;
+ const [,u,v,h,angle,state]=a[i];
+ $('status').textContent=(now>=r.stopped?'已停桨':states[state]||state)+'　X '+u.toFixed(2)+'　Y '+v.toFixed(2)+'　高度 '+h.toFixed(2);
+ $('route').setAttribute('points',points.slice(0,i+1).join(' '));
+ $('craft').setAttribute("transform","translate("+x(u)+","+y(v)+") rotate("+(-deg(angle))+")");
+ const m=f.motion,L=m.travel,phase=L/2+m.initial+(m.direction==='north'?1:-1)*m.speed*Math.max(0,now-m.delay);
+ person.setAttribute("cy",y(ry+L/2-Math.abs(((phase%(2*L)+2*L)%(2*L))-L)));
+ buttons.forEach(([b,s],j)=>b.classList.toggle('selected',s<=now&&(j===buttons.length-1||buttons[j+1][1]>now)))
+}
+function pause(){playing=false;$('toggle').textContent='播放'}
+function step(t){if(!playing)return;draw(now+(t-previous)*Number($('rate').value)/1000);previous=t;if(now>=r.stopped)pause();else requestAnimationFrame(step)}
+$('slider').oninput=ev=>{pause();draw(+ev.target.value)};
+$('toggle').onclick=()=>{if(playing)return pause();if(now>=r.stopped)draw(0);playing=true;$('toggle').textContent='暂停';previous=performance.now();requestAnimationFrame(step)};
+for(const v of e.filter(t=>t.png)){
+ const b=document.createElement('button'),pic=document.createElement('img'),when=document.createElement('span');
+ const label=kind[v.detection.kind]||({qr:'任务码',aruco:'降落标记'})[v.detection.kind];
+ const t=v.detection.t;
+ pic.src='data:image/png;base64,'+v.png;pic.alt=label;
+ when.textContent=seconds(t);b.append(label,pic,when);
+ b.onclick=()=>{
+   pause();draw(t);$('preview').src=pic.src;$('caption').textContent=label+'　'+seconds(t);
+   $('viewer').showModal();
+ };
+ $('samples').append(b);
+}
+draw(now);
+</script>
+</html>

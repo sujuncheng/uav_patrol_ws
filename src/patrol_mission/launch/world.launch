@@ -1,0 +1,17 @@
+<launch>
+  <arg name="isolation" value="$(env V9_ISOLATED)"/>
+  <arg name="gui" default="true"/>
+  <arg name="log_dir"/>
+  <arg name="world" default="$(arg log_dir)/patrol.world"/>
+  <include file="$(find gazebo_ros)/launch/empty_world.launch">
+    <arg name="world_name" value="$(arg world)"/>
+    <arg name="gui" value="false"/>
+    <arg name="server_required" value="true"/>
+  </include>
+  <node if="$(arg gui)" name="gazebo_gui" pkg="patrol_mission" type="field_view.sh"
+        output="screen" required="true"/>
+  <node pkg="patrol_mission" type="field_sim.py" name="rail_preview" output="screen" required="true">
+    <param name="preview" value="true"/>
+    <param name="log_dir" value="$(arg log_dir)"/>
+  </node>
+</launch>

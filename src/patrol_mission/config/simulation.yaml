@@ -1,0 +1,19 @@
+# 路径相对本文件。单位 m，净场西南角为 [0, 0]，+X 东、+Y 北。
+base_world: ../worlds/base.world
+objects: objects.yaml
+task: airport north    # 也可以用 --task 'port south' 覆盖
+seed: 0                # 0 严格使用物体文件位置。非零会扰动并打乱靶位。
+
+# V9 公开固定平面图。改动本节仅用于自定义训练场地。
+start: [0.45, 0.70]    # H 起飞坪
+qr: [0.45, 1.90]       # 任务码中心
+# 墙从 south_y 向北延伸 3.4 m。door_y 为净宽 1 m 的门洞中心绝对 Y。
+walls:
+  left:  {x: 1.00, south_y: 0.00, door_y: 1.90}
+  right: {x: 3.40, south_y: 1.60, door_y: 3.10}
+circles:
+  north: [4.30, 4.30]
+  south: [4.30, 0.70]
+rail_center: [4.30, 2.50]  # 南北向，本体长 1.5 m
+person_z: 0.08             # 动态人员靶面高度
+aruco_id: 7                 # 两块板相同，DICT_4X4_50，按赛方图样替换
