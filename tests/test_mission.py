@@ -1,14 +1,22 @@
 """Patrol state-machine and closed-loop camera regression tests."""
 import math
 import unittest
+if __package__:
+    from .visual_case import VisualCase
+else:
+    from visual_case import VisualCase
 
 import cv2
 
-from patrol_mission.mission import Mission, START, CIRCLES, QR
+from patrol_mission.mission import Mission
+from patrol_mission.parameters import config
 from patrol_mission.simulation import run
 
+FIELD = config("field")
+START, CIRCLES, QR = FIELD["start"], FIELD["circles"], FIELD["qr"]
 
-class PatrolMissionTest(unittest.TestCase):
+
+class PatrolMissionTest(VisualCase):
     @unittest.skipUnless(hasattr(cv2, "QRCodeEncoder_create"), "OpenCV QR encoder required")
     def test_complete_camera_course(self):
         trial = run("airport north", 0)
@@ -27,6 +35,19 @@ class PatrolMissionTest(unittest.TestCase):
         self.assertLessEqual(events[0]["time"], 30.)
         self.assertLessEqual(trial["elapsed"] - events[0]["time"], 300.)
         self.assertLess(math.dist(trial["pose"][:2], CIRCLES["north"]), .08)
+        self.assertAlmostEqual(trial["pose"][3], math.atan2(QR[1]-START[1], QR[0]-START[0]))
+
+    def test_launch_bearing_is_held_even_when_crossing_the_qr(self):
+        for dx, dy in [(0., 1.20), (-.10, 1.1), (.15, 1.1), (0., -.30)]:
+            with self.subTest(offset=(dx, dy)):
+                m = Mission({"field": {"qr": [START[0]+dx, START[1]+dy]}})
+                expected = math.atan2(dy, dx)
+                for t, pos in enumerate([(*START, 0.), (*START, m.z), (*m.qr, m.z),
+                                         (m.qr[0]+.02, m.qr[1]+.03, m.z)]):
+                    result = m.tick(float(t), (*pos, 0.), [], [])
+                    self.assertAlmostEqual(result["goal"][3], expected)
+        with self.assertRaisesRegex(ValueError, "二维码"):
+            Mission({"field": {"qr": list(START)}})
 
     def test_truss_turn_reserves_tracking_space_without_reducing_margin(self):
         # Regress the turn between two camera views, where speed tracking

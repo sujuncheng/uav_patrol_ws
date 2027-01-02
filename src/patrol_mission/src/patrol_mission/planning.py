@@ -1,33 +1,50 @@
 """Horizontal visibility planner. Walls and columns remain full-height obstacles."""
 import heapq
-from math import dist
+from math import ceil, dist
 
 import cv2
 import numpy as np
 
+from .parameters import config, number, numeric, whole
+
 
 class ColumnMap:
     """Accumulate returns from stationary trusses, excluding the two fixed walls."""
-    def __init__(self, walls=None):
-        self.left = walls["left"]["x"] if walls else 1.
-        self.right = walls["right"]["x"] if walls else 3.4
+    def __init__(self, walls=None, options=None):
+        walls = config("field")["walls"] if walls is None else walls
+        self.left = walls["left"]["x"]
+        self.right = walls["right"]["x"]
+        self.cfg = o = numeric(config("mission")["mapping"] if options is None else options,
+            """history_scans resolution dilation_cells min_points min_span_z min_z max_z
+            wall_filter edge_filter merge_distance""", "mapping")
+        whole(o["history_scans"], "history_scans", 1, 500)
+        whole(o["min_points"], "min_points", 1, 1000000)
+        size = whole(o["dilation_cells"], "dilation_cells", 1, 31)
+        number(o["resolution"], "resolution", .01, .20)
+        if (o["max_z"]-o["min_z"] < o["min_span_z"] or o["min_span_z"] <= 0
+                or 2*o["wall_filter"] >= self.right-self.left or o["edge_filter"] >= 2.5):
+            raise ValueError("无效的柱体过滤范围")
+        self.kernel = np.ones((size, size), np.uint8)
+        self.cells = ceil(5./o["resolution"])+1
         self.scans = []
         self.boxes = []
 
     def update(self, points):
         x, y, z = points.T
-        mask = ((x > self.left+.07) & (x < self.right-.07) & (y > .02) & (y < 4.98)
-                & (z > .25) & (z < 1.85))
-        self.scans = (self.scans + [points[mask]])[-8:]
+        c = self.cfg
+        mask = ((x > self.left+c["wall_filter"]) & (x < self.right-c["wall_filter"])
+                & (y > c["edge_filter"]) & (y < 5.-c["edge_filter"])
+                & (z > c["min_z"]) & (z < c["max_z"]))
+        self.scans = (self.scans + [points[mask]])[-c["history_scans"]:]
         samples = np.vstack(self.scans)
-        ij = np.floor(samples[:, :2] / .04).astype(int)
-        grid = np.zeros((126, 126), dtype=np.uint8)
+        ij = np.floor(samples[:, :2] / c["resolution"]).astype(int)
+        grid = np.zeros((self.cells, self.cells), dtype=np.uint8)
         grid[tuple(ij.T)] = 1
-        n, labels = cv2.connectedComponents(cv2.dilate(grid, np.ones((3, 3), np.uint8)))
+        n, labels = cv2.connectedComponents(cv2.dilate(grid, self.kernel))
         ids = labels[tuple(ij.T)]
         for i in range(1, n):
             group = samples[ids == i]
-            if len(group) < 12 or np.ptp(group[:, 2]) < .45:
+            if len(group) < c["min_points"] or np.ptp(group[:, 2]) < c["min_span_z"]:
                 continue
             lo, hi = group[:, :2].min(axis=0), group[:, :2].max(axis=0)
             # Keep the full return envelope, including adjacent merged obstacles.
@@ -40,7 +57,7 @@ class ColumnMap:
     def _add(self, lo, hi):
         box = tuple(map(float, (*lo, *hi)))
         for i, old in enumerate(self.boxes):
-            if dist(((old[0]+old[2])/2, (old[1]+old[3])/2), (lo+hi)/2) < .18:
+            if dist(((old[0]+old[2])/2, (old[1]+old[3])/2), (lo+hi)/2) < self.cfg["merge_distance"]:
                 # Prefer a recent multi-face scan over an uncertain single face.
                 self.boxes[i] = box
                 return
@@ -64,13 +81,14 @@ def intersects(p, q, box):
 
 
 class Planner:
-    def __init__(self, columns, padding, column_reserve=0., walls=None):
+    def __init__(self, columns, padding, column_reserve=0., walls=None, corner=None):
         self.pad = padding
-        if walls:
-            walls = [(w["x"]-.026, w["south_y"], w["x"]+.026, w["south_y"]+3.40)
-                     for w in walls.values()]
-        else:
-            walls = [(.974, 0., 1.026, 3.40), (3.374, 1.60, 3.426, 5.)]
+        if corner is None:
+            corner = config("mission")["mission"]["route"]["corner_clearance"]
+        if walls is None:
+            walls = config("field")["walls"]
+        walls = [(w["x"]-.026, w["south_y"], w["x"]+.026, w["south_y"]+3.40)
+                 for w in walls.values()]
         # The optional lateral tracking allowance applies to trusses only.
         # The wall exit and camera viewpoints use the original vehicle envelope.
         side = padding + column_reserve
@@ -80,8 +98,8 @@ class Planner:
                                      for x, y, u, v in walls]
         self.corners = []
         for x, y, u, v in self.boxes:
-            for a in (x-.055, u+.055):
-                for b in (y-.055, v+.055):
+            for a in (x-corner, u+corner):
+                for b in (y-corner, v+corner):
                     if self.clear((a,b), (a,b)):
                         self.corners.append((a,b))
 

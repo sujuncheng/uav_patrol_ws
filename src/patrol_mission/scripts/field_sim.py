@@ -10,20 +10,19 @@ import cv2
 import numpy as np
 import rospy
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from mavros_msgs.msg import PositionTarget, State
-from mavros_msgs.srv import CommandTOL, CommandTOLResponse
+from mavros_msgs.msg import ExtendedState, PositionTarget, State
+from mavros_msgs.srv import CommandBool, CommandBoolResponse, CommandTOL, CommandTOLResponse
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, LaserScan, PointCloud2, PointField, Range
 from std_msgs.msg import Header, String
 from std_srvs.srv import Trigger
 from std_msgs.msg import Int32, Int32MultiArray
 from patrol_mission.msg import ReleaseStamped
+from patrol_mission.parameters import qr_heading, read
 from patrol_mission.scene import Scene
 from patrol_mission.arena import person
 from patrol_mission.sensors import Frames, height_above_floor
 from tf.transformations import quaternion_from_euler, quaternion_matrix
-
-DT = .025
 
 
 def image(header, matrix, encoding):
@@ -31,11 +30,11 @@ def image(header, matrix, encoding):
                  is_bigendian=False, step=matrix.strides[0], data=matrix.tobytes())
 
 
-def cloud(points, start):
+def cloud(points, start, frame):
     data = np.asarray(points-start, dtype="<f4")
     fields = [PointField(name=axis, offset=i*4, datatype=PointField.FLOAT32, count=1)
               for i, axis in enumerate("xyz")]
-    return PointCloud2(header=Header(frame_id="camera_init"), height=1, width=len(data),
+    return PointCloud2(header=Header(frame_id=frame), height=1, width=len(data),
                        fields=fields, is_bigendian=False, point_step=12, row_step=12*len(data),
                        data=data.tobytes(), is_dense=True)
 
@@ -76,12 +75,27 @@ class Field:
             raise RuntimeError("Start only through start_sim.sh")
         self.directory = Path(rospy.get_param("~log_dir"))
         plan = json.loads((self.directory/"scene.json").read_text())
-        choice = "task"
-        setup = {choice: plan[choice], "seed": plan["seed"]}
-        self.scene = Scene(plan=plan)
+        setup = {"task": plan["task"], "seed": plan["seed"]}
+        cfg = read(self.directory/"flight.yaml")
+        sim = read(self.directory/"simulator.yaml")
+        self.sitl = rospy.get_param("~sitl", False)
+        if cfg["simulation"] is not True or cfg["sitl"] != self.sitl:
+            raise ValueError("Simulation mode mismatch")
+        self.fast = sim["fast"]
+        self.fixed = "fixed" in cfg
+        self.ranging = sim["sitl"]["range"]
+        self.servo_config = board = cfg["servo"]
+        self.angles = board["closed_deg"].copy()
+        self.roles = {index: role for role, index in board["channels"].items()}
+        self.delays = cfg["mission"]["servo_latency"]
+        names, sensors = cfg["topics"], cfg["sensors"]
+        self.frames = Frames(sensors, pose_only=self.fixed)
         self.origin = np.array([*plan["public"]["start"], 0.])
-        self.points = cloud(self.scene.cloud(), self.origin)
-        self.pos = np.array([*self.origin, 0.])
+        if not self.fixed:
+            self.period = sim["camera"]["period_s"]
+            self.scene = Scene(plan=plan)
+            self.points = cloud(self.scene.cloud(), self.origin, self.frames.cloud_frame)
+        self.pos = np.array([*self.origin, qr_heading(plan["public"])])
         self.vel = np.zeros(4)
         self.command = None
         self.mode = "OFFBOARD"
@@ -91,9 +105,7 @@ class Field:
         self.signal = None
         self.t = 0.
         self.fault = rospy.get_param("~fault", "none")
-        self.sitl = rospy.get_param("~sitl", False)
         self.fcu_pose = None
-        self.frames = Frames({"field_start": plan["public"]["start"]})
         self.truth = (self.directory/"fixture.jsonl").open("x", buffering=1)
         self.truth.write(json.dumps(dict(scene=setup, snapshot=True, fault=self.fault, sitl=self.sitl))+"\n")
 
@@ -101,12 +113,13 @@ class Field:
             return rospy.Publisher(topic, typ, queue_size=1)
         if self.sitl:
             self.armed = False
-            self.rail = Rail(plan)
+            if not self.fixed:
+                self.rail = Rail(plan)
             self.mode = "WAIT"
             self.reading = None
-            self.floor_pub = pub("/floor_range", Range)
-            self.ranger = rospy.Subscriber("/v9/floor_scan", LaserScan, self._scan, queue_size=1)
-            self.pose = rospy.Subscriber("/mavros/local_position/pose", PoseStamped,
+            self.floor_pub = pub(self.frames.range_topic, Range)
+            self.ranger = rospy.Subscriber(self.ranging["scan_topic"], LaserScan, self._scan, queue_size=1)
+            self.pose = rospy.Subscriber(sensors["pose_topic"], PoseStamped,
                                          lambda m: setattr(self, "fcu_pose", m), queue_size=1)
             self.speed = rospy.Subscriber("/mavros/local_position/velocity_local", TwistStamped,
                                           self._measured_speed, queue_size=1)
@@ -114,23 +127,26 @@ class Field:
         else:
             self.clock = pub("/clock", Clock)
             self.state = pub("/mavros/state", State)
-            self.pose = pub("/mavros/local_position/pose", PoseStamped)
+            self.pose = pub(sensors["pose_topic"], PoseStamped)
             self.speed = pub("/mavros/local_position/velocity_local", TwistStamped)
             self.land = rospy.Service("/mavros/cmd/land", CommandTOL, self._land)
+            if self.fixed:
+                self.extended = pub("/mavros/extended_state", ExtendedState)
+                self.disarm = rospy.Service("/mavros/cmd/arming", CommandBool, self._disarm)
             self.goal = rospy.Subscriber("/mavros/setpoint_raw/local", PositionTarget,
                                          lambda m: setattr(self, "command", m), queue_size=1)
-        self.info = pub("/usb_cam/camera_info", CameraInfo)
-        self.color = pub("/usb_cam/image_raw", Image)
-        self.lidar = pub("/cloud_registered", PointCloud2)
-        self.ack = pub("/uav_servo/ack", Int32)
-        self.detachment = pub("/uav_servo/released", ReleaseStamped)
+        if not self.fixed:
+            self.info = pub(sensors["info_topic"], CameraInfo)
+            self.color = pub(sensors["image_topic"], Image)
+            self.lidar = pub(sensors["cloud_topic"], PointCloud2)
+        self.ack = pub(names["servo_ack"], Int32)
+        self.detachment = pub(board["release_feedback_topic"], ReleaseStamped)
         self.release = None
-        self.closed = [90, 90, 90]
-        self.servo = rospy.Subscriber("/uav_servo/command", Int32MultiArray, self._ack)
-        self.status = rospy.Subscriber("/patrol/phase", String,
+        self.servo = rospy.Subscriber(names["servo_command"], Int32MultiArray, self._ack)
+        self.status = rospy.Subscriber(names["phase"], String,
                                        lambda m: setattr(self, "phase", m.data), queue_size=1)
-        self.start = rospy.ServiceProxy("/patrol/start", Trigger)
-        self.abort = rospy.ServiceProxy("/patrol/abort", Trigger)
+        self.start = rospy.ServiceProxy(names["start"], Trigger)
+        self.abort = rospy.ServiceProxy(names["abort"], Trigger)
         self.interrupted = False
 
     def _scan(self, scan):
@@ -141,7 +157,7 @@ class Field:
             return
         q = pose.pose.orientation
         up = quaternion_matrix([q.x, q.y, q.z, q.w])[2, :3]
-        if up[2] < .85:
+        if up[2] < self.frames.sync["min_vertical"]:
             return
         distances = []
         for i, r in enumerate(scan.ranges):
@@ -153,10 +169,10 @@ class Field:
         distances.sort()
         # Robust against a single long outlier. No layout or model state is read.
         distance = float(distances[-2])
-        if min(distance-distances[-3], distances[-1]-distance) > .012:
+        if min(distance-distances[-3], distances[-1]-distance) > self.ranging["consistency_m"]:
             return
         self.reading = Range(header=scan.header, radiation_type=Range.INFRARED,
-                             field_of_view=.88, min_range=scan.range_min,
+                             field_of_view=self.ranging["fov"], min_range=scan.range_min,
                              max_range=scan.range_max, range=distance)
         self.floor_pub.publish(self.reading)
 
@@ -186,16 +202,30 @@ class Field:
         self.mode = "AUTO.LAND"
         return CommandTOLResponse(success=True, result=0)
 
+    def _disarm(self, msg):
+        ok = (not msg.value and self.armed and self.mode == "OFFBOARD"
+              and self.pos[2] == 0. and self.grounded*self.fast["step_s"] >= self.fast["contact_s"])
+        self.truth.write(json.dumps(dict(t=self.t, disarm=bool(ok), position=list(self.pos)))+"\n")
+        if ok:
+            self.armed = False
+        return CommandBoolResponse(success=bool(ok), result=0 if ok else 1)
+
     def _ack(self, msg):
-        if len(msg.data) != 4 or any(not 0 <= v <= 180 for v in msg.data[1:]):
+        if len(msg.data) != len(self.angles)+1 or any(not 0 <= v <= 180 for v in msg.data[1:]):
             return
         self.truth.write(json.dumps(dict(t=self.t, command=list(msg.data), position=list(self.pos),
                                          velocity=list(self.vel)))+"\n")
-        opened = [i for i in range(3) if self.closed[i] == 90 and msg.data[i+1] == 140]
-        if len(opened) != 1 or self.release is not None:
+        values = list(msg.data[1:])
+        changed = [i for i, v in enumerate(values) if self.angles[i] != v]
+        if len(changed) != 1 or self.release is not None:
             return
-        self.closed = list(msg.data[1:])
-        self.release = self.t+.10, msg.data[0], ("relay", "fire", "aid")[opened[0]]
+        i = changed[0]
+        if (i not in self.roles or self.angles[i] != self.servo_config["closed_deg"][i]
+                or values[i] != self.servo_config["open_deg"][i]):
+            return
+        self.angles = values
+        role = self.roles[i]
+        self.release = self.t+self.delays[role], msg.data[0], role
         if self.fault != "servo":
             self.ack.publish(Int32(data=msg.data[0]))
 
@@ -203,19 +233,31 @@ class Field:
         cmd = self.command
         velocity = np.zeros(4)
         if self.mode == "AUTO.LAND":
-            velocity[2] = -.36
+            velocity[2] = -self.fast["landing_speed"]
         elif self.mode == "OFFBOARD" and cmd and cmd.type_mask & PositionTarget.IGNORE_PX:
-            if self.t-cmd.header.stamp.to_sec() <= .20:
+            if self.t-cmd.header.stamp.to_sec() <= self.fast["command_timeout_s"]:
                 v = cmd.velocity
                 velocity[:] = v.x, v.y, v.z, cmd.yaw_rate
-        self.vel += .36*(velocity-self.vel)
-        self.pos += self.vel*DT
+        elif (self.fixed and self.mode == "OFFBOARD" and self.armed and cmd
+              and self.t-cmd.header.stamp.to_sec() <= self.fast["command_timeout_s"]):
+            p = cmd.position
+            velocity[:3] = self.fast["pose_gain"]*([p.x, p.y, p.z]+self.origin-self.pos[:3])
+            if cmd.type_mask & PositionTarget.IGNORE_PZ:
+                velocity[2] = cmd.velocity.z
+            if not cmd.type_mask & PositionTarget.IGNORE_YAW:
+                angle = cmd.yaw-self.pos[3]
+                velocity[3] = self.fast["pose_gain"]*math.atan2(math.sin(angle), math.cos(angle))
+        self.vel += self.fast["response"]*(velocity-self.vel)
+        self.pos += self.vel*self.fast["step_s"]
         if self.pos[2] <= 0.:
             self.pos[2] = self.vel[2] = 0.
             if self.mode == "AUTO.LAND":
                 self.grounded += 1
-                if self.grounded >= 12:
+                if self.grounded*self.fast["step_s"] >= self.fast["contact_s"]:
                     self.armed = False
+
+        if self.fixed:
+            self.grounded = self.grounded+1 if self.pos[2] == 0. else 0
 
     def navigation(self, now):
         h = Header(stamp=now, frame_id="map")
@@ -227,12 +269,16 @@ class Field:
         speed = TwistStamped(header=h)
         v = speed.twist.linear
         v.x, v.y, v.z = self.vel[:3]
+        if self.fixed:
+            landed = (ExtendedState.LANDED_STATE_ON_GROUND if self.grounded*self.fast["step_s"]
+                      >= self.fast["contact_s"] else ExtendedState.LANDED_STATE_IN_AIR)
+            self.extended.publish(ExtendedState(header=h, landed_state=landed))
         self.pose.publish(msg)
         self.speed.publish(speed)
         self.state.publish(State(header=h, connected=True, armed=self.armed, mode=self.mode))
 
     def camera(self, now, elapsed):
-        h = Header(stamp=now, frame_id="camera_optical_frame")
+        h = Header(stamp=now, frame_id=self.frames.camera_frame)
         bgr, K = self.scene.render(elapsed, self.pos)
         if self.sitl:
             bgr, _ = self._tilt(bgr, K)
@@ -255,13 +301,14 @@ class Field:
                 self.t = now.to_sec()
                 p, q = feedback.pose.position, feedback.pose.orientation
                 self.q = [q.x, q.y, q.z, q.w]
-                height = height_above_floor(self.reading, self.q, .013, self.t, (0.18, 0., -.042))
+                height = height_above_floor(self.reading, self.q, self.frames.ground_range, self.t,
+                                            self.frames.range_xyz, self.frames.sync)
                 if height is None:
                     rospy.logwarn_throttle(3., "Waiting for simulated floor range: %s", self.reading)
                     continue
                 self.pos[:] = self.frames.field_pose([p.x, p.y, height], self.q)
             else:
-                self.t = 1. + n*DT
+                self.t = 1. + n*self.fast["step_s"]
                 now = rospy.Time.from_sec(self.t)
                 self.clock.publish(Clock(clock=now))
             if self.phase == "READY" and self.signal is None:
@@ -269,12 +316,12 @@ class Field:
                 if reply.success:
                     self.signal = float(reply.message)
             elapsed = self.t-self.signal if self.signal else 0.
-            if self.sitl:
+            if self.sitl and not self.fixed:
                 self.rail.update(elapsed)
-            if elapsed > 5. and self.fault == "abort" and not self.interrupted:
+            if elapsed > self.fast["fault_delay_s"] and self.fault == "abort" and not self.interrupted:
                 self.abort()
                 self.interrupted = True
-            if elapsed > 5. and self.fault == "takeover":
+            if elapsed > self.fast["fault_delay_s"] and self.fault == "takeover":
                 self.mode = "POSCTL"
             if not self.sitl:
                 self.dynamics()
@@ -288,7 +335,8 @@ class Field:
                 self.release = None
             if not self.sitl:
                 self.navigation(now)
-            if (not n or self.t-last_camera >= .119) and (self.fault != "camera" or elapsed < 5.):
+            if not self.fixed and (not n or self.t-last_camera >= self.period) and (
+                    self.fault != "camera" or elapsed < self.fast["fault_delay_s"]):
                 self.camera(now, elapsed)
                 last_camera = self.t
             if self.signal:
@@ -296,7 +344,7 @@ class Field:
                                                  mode=self.mode, armed=self.armed))+"\n")
             n += 1
             if not self.sitl:
-                time.sleep(max(0., DT - (time.monotonic()-started)))
+                time.sleep(max(0., self.fast["step_s"] - (time.monotonic()-started)))
 
 
 if __name__ == "__main__":

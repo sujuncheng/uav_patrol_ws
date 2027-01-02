@@ -27,4 +27,4 @@ fi
 if [[ "$1" == world.launch || " $* " == *" keep_open:=true "* ]]; then
     exec roslaunch patrol_mission "$@"
 fi
-exec timeout --kill-after=5s 430s roslaunch patrol_mission "$@"
+exec timeout --kill-after=5s "${V9_SESSION_TIMEOUT:?}s" roslaunch patrol_mission "$@"

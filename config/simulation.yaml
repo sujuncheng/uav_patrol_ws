@@ -1,0 +1,10 @@
+# 路径相对本文件。单位 m，净场西南角为 [0, 0]，+X 东、+Y 北。
+base_world: package://patrol_mission/worlds/base.world
+objects: objects.yaml
+task: airport north    # 也可以用 --task 'port south' 覆盖
+seed: 0                # 0 严格使用物体文件位置。非零会扰动并打乱靶位。
+field: field.yaml       # 公开固定坐标及标记，实机也读 field.yaml
+jitter:                 # 非零种子下的最大随机变化（每轴 m）
+  pillar: 0.06
+  target: 0.04
+  marker: 0.12

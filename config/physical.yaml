@@ -1,0 +1,11 @@
+# 仅用于实机。不包含设备、串口、安装外参或舵机参数。
+# 建议与 servo.yaml 一起复制到 config/local/<机体>/，用 --profile 指向副本。
+vehicle: ""            # 机体名、底座下的 config/vehicles/<机体> 或绝对目录。可用 --vehicle 覆盖
+calibrated: false      # 按当前机体完成现场标定和无桨验证后才可启用
+servo_file: servo.yaml # 路径相对此文件。每架机体可以使用一套独立的巡防机构配置
+# 任务规划所用的保护包络，含本任务的附加载荷和防护架，按实际有效范围填写，单位 m
+radius: null           # 水平保护半径
+half_height: null      # 飞控到上、下边界的较大距离
+start_channel: 0       # 0 使用机载 Trigger，1..18 使用 RC 开关
+map_start: [0.0, 0.0, 0.0]  # H 中心在定位 map 中的坐标，m
+map_yaw: 0.0           # 定位 map 的 +X 在赛场中的方向，东为 0，逆时针为正，rad

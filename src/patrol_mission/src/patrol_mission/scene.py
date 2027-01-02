@@ -11,11 +11,10 @@ import numpy as np
 
 from .perception import LABELS
 from . import arena
+from .parameters import config, number, whole
 
 
 PPM = 400  # texture pixels per meter
-K = np.array([[320., 0., 319.5], [0., 320., 319.5], [0., 0., 1.]])
-SIZE = (640, 640)
 FLOOR = (225, 235, 240)
 
 
@@ -93,12 +92,35 @@ def _cloud(pillars, walls):
     return np.array(parts, dtype=np.float32)
 
 
+def board_prints(plan):
+    """Static world decals need no synthetic sensors, detector or template files."""
+    qr = np.pad(cv2.QRCodeEncoder_create().encode(plan["task"]), 2, constant_values=255)
+    qr = cv2.resize(qr, (240, 240), interpolation=cv2.INTER_NEAREST)
+    prints = {"task_qr": cv2.cvtColor(qr, cv2.COLOR_GRAY2BGR)}
+    aruco = cv2.aruco
+    draw = (aruco.generateImageMarker if hasattr(aruco, "generateImageMarker")
+            else aruco.drawMarker)
+    name = plan.get("aruco_dictionary") or config("perception")["aruco_dictionary"]
+    if not name.startswith("DICT_") or not hasattr(aruco, name):
+        raise ValueError("Unknown ArUco dictionary " + name)
+    dictionary = aruco.getPredefinedDictionary(getattr(aruco, name))
+    whole(plan["aruco_id"], "aruco_id", 0, len(dictionary.bytesList)-1)
+    marker = draw(dictionary, plan["aruco_id"], 120)
+    marker = cv2.cvtColor(np.pad(marker, 20, constant_values=255), cv2.COLOR_GRAY2BGR)
+    prints["aruco"] = marker
+    return prints
+
+
 class Scene:
     """Reproducible graphics and obstacles for an isolated local test run."""
     def __init__(self, template_dir=None, task=None, seed=None, *, plan=None):
         self.plan = plan if plan is not None else arena.load(task=task, seed=seed)[0]
         plan = self.plan
         public = plan["public"]
+        camera = plan.get("camera") or config("simulator")["camera"]
+        self.size = w, h = tuple(whole(camera[k], k, 32, 8192) for k in ("width", "height"))
+        f = number(camera["focal_px"], "focal_px", 1., 20000.)
+        self.K = np.array([[f, 0., (w-1)/2], [0., f, (h-1)/2], [0., 0., 1.]])
         if not hasattr(cv2, "QRCodeEncoder_create"):
             raise RuntimeError("Synthetic scene needs OpenCV QRCodeEncoder_create")
         if template_dir is not None:
@@ -117,16 +139,9 @@ class Scene:
         rx, ry = public["rail_center"]
         for x in (rx-.22, rx+.22):
             cv2.line(self._floor, _pix(x, ry-.75), _pix(x, ry+.75), (100, 110, 120), 8)
-        qr = np.pad(cv2.QRCodeEncoder_create().encode(plan["task"]), 2, constant_values=255)
-        qr = cv2.resize(qr, (240, 240), interpolation=cv2.INTER_NEAREST)
-        self.prints = {"task_qr": cv2.cvtColor(qr, cv2.COLOR_GRAY2BGR)}
+        self.prints = board_prints(plan)
         _place(self._floor, public["qr"], self.prints["task_qr"])
-        aruco = cv2.aruco
-        draw = (aruco.generateImageMarker if hasattr(aruco, "generateImageMarker")
-                else aruco.drawMarker)
-        marker = draw(aruco.getPredefinedDictionary(aruco.DICT_4X4_50), plan["aruco_id"], 120)
-        marker = cv2.cvtColor(np.pad(marker, 20, constant_values=255), cv2.COLOR_GRAY2BGR)
-        self.prints["aruco"] = marker
+        marker = self.prints["aruco"]
         for name, center in public["circles"].items():
             for a in range(0, 360, 15):
                 cv2.ellipse(self._floor, _pix(*center), (200, 200), 0, a, a+9, (92, 100, 0), 5)
@@ -152,7 +167,8 @@ class Scene:
     def render(self, t, pose):
         """Return BGR and rectified intrinsics at (east,north,up,yaw)."""
         x, y, z, yaw = pose
-        image = np.full((SIZE[1], SIZE[0], 3), 110, dtype=np.uint8)
+        K = self.K
+        image = np.full((self.size[1], self.size[0], 3), 110, dtype=np.uint8)
         if z < .03:
             return image, K.copy()
         # Pixel right = -body Y, down = -body X and forward = -body Z.
@@ -169,7 +185,7 @@ class Scene:
                 origin += 128
             affine = directions * ((z - height) * PPM / K[0, 0])
             shift = origin - affine @ K[:2, 2]
-            cv2.warpAffine(texture, np.column_stack((affine, shift)), SIZE, dst=image,
+            cv2.warpAffine(texture, np.column_stack((affine, shift)), self.size, dst=image,
                            flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                            borderMode=cv2.BORDER_TRANSPARENT)
         return image, K.copy()

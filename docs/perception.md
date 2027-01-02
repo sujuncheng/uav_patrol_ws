@@ -4,24 +4,13 @@
 
 ## 配置
 
-以下是传入 `Perception(config)` 的字段与默认值。仿真模板和正式数据应分目录管理。
+[perception.yaml](../config/perception.yaml) 包含字典、模型、类别顺序、置信度、圆环拟合阈值和静态靶面高度。标记编号及人员靶面高度来自 [field.yaml](../config/field.yaml)。`template_dir` 和 `onnx_path` 可写绝对路径，也可相对于配置目录。仿真默认使用本轮合成模板。如需用自备的模型或模板测试，请将 [simulator.yaml](../config/simulator.yaml) 的 `generated_templates` 设为 `false`。
 
-```yaml
-aruco_dictionary: DICT_4X4_50
-aruco_id: null
-template_dir: ""
-template_side_m: 0.36
-onnx_path: ""
-labels: [airport, port, parking, fire, person]
-input_size: 640
-confidence: 0.65
-require_rings: true
-plane_z: {qr: 0.0, aruco: 0.0, static: 0.0, person: 0.0}
-```
+实机用底座机体档案的原始图像、CameraInfo 与安装标定。原图经过一次去畸变后再投影。即使底座另外发布矫正图，任务节点也只订阅原图，避免重复矫正。
 
 - 两个图像来源均为空时，只有任务码与降落标记识别可用。`target_classes` 返回已加载的靶图类别。V9 阅读稿没有随附可训练的遥感图、人员靶实图、官方模型或正式 ArUco 字典与编号。正式运行前须提供相应资源并核对配置。
 - `plane_z` 表示任务码、标记、静靶和滑轨靶表面相对地垫的高度。测试场景用 `person: 0.08`，其余为零。平面高度误差会影响水平坐标，特别是视野边缘。
-- `aruco_id: null` 接受该字典中的任意编号。应按公布图样选定字典并指定编号。两个计分圆使用相同图案，任务码决定降落方向。`update` 给出观测到的标记中心，计分圆心仍固定在 (4.3, 4.3) 和 (4.3, 0.7)。
+- 启动入口要求 `field.yaml` 里的 `aruco_id` 为字典内的整数。应按公布图样选定字典并指定编号。两个计分圆使用相同图案，任务码决定降落方向。`update` 给出观测到的标记中心，计分圆心仍固定在 (4.3, 4.3) 和 (4.3, 0.7)。
 - `confidence` 是模型置信度或模板归一化相关系数的下限。两种分值的统计意义不同。应使用留出的实拍样本，按飞行高度、运动模糊和曝光变化验证阈值。
 
 ## 靶图输入

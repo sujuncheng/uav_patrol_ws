@@ -7,17 +7,24 @@ from pathlib import Path
 
 import cv2
 
+from .parameters import config, numeric
+
 
 class Guidance:
     def __init__(self, cfg):
-        self.history = deque(maxlen=20)
-        self.damping = float(cfg.get("horizontal_damping", 0.))
-        if not 0 <= self.damping <= 2.:
-            raise ValueError("Invalid velocity damping")
-        self.k = float(cfg.get("position_gain", 2.))
-        self.v = float(cfg.get("horizontal_limit", .70))
-        self.vz = float(cfg.get("vertical_limit", .38))
-        self.yaw_rate = float(cfg.get("yaw_rate_limit", .50))
+        if "speed_window_s" not in cfg:
+            cfg = {**config("mission")["guidance"], **cfg}
+        numeric(cfg, """position_gain horizontal_damping horizontal_limit vertical_limit yaw_rate_limit
+                speed_window_s min_span_s""", "guidance")
+        self.history = deque()
+        self.window, self.span = cfg["speed_window_s"], cfg["min_span_s"]
+        self.damping = cfg["horizontal_damping"]
+        if not (0 <= self.damping <= 2. and 0 < self.span < self.window <= 2.):
+            raise ValueError("Invalid velocity damping or observation window")
+        self.k = cfg["position_gain"]
+        self.v = cfg["horizontal_limit"]
+        self.vz = cfg["vertical_limit"]
+        self.yaw_rate = cfg["yaw_rate_limit"]
         if not (0. < self.k <= 4 and 0 < self.v <= 2.5 and 0 < self.vz <= .8
                 and 0 < self.yaw_rate <= 2.):
             raise ValueError("Invalid velocity guidance limits")
@@ -25,7 +32,7 @@ class Guidance:
     def observe(self, stamp, pose):
         if not self.history or stamp > self.history[-1][0]:
             self.history.append((stamp, pose[0], pose[1]))
-        while len(self.history) > 1 and stamp-self.history[0][0] > .22:
+        while len(self.history) > 1 and stamp-self.history[0][0] > self.window:
             self.history.popleft()
 
     def velocity(self, pose, goal):
@@ -42,7 +49,7 @@ class Guidance:
         if self.history:
             a, b = self.history[0], self.history[-1]
             dt = b[0]-a[0]
-            if dt > .08:
+            if dt > self.span:
                 vx -= self.damping*(b[1]-a[1])/dt
                 vy -= self.damping*(b[2]-a[2])/dt
         scale = min(1., self.v/max(hypot(vx, vy), 1e-9))

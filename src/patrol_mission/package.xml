@@ -23,6 +23,9 @@
   <exec_depend>uav_sim</exec_depend>
   <exec_depend>gazebo_msgs</exec_depend>
   <exec_depend>uav_ctrl</exec_depend>
+  <exec_depend>uav_bringup</exec_depend>
+  <exec_depend>uav_cam</exec_depend>
+  <exec_depend>uav_servo</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-opencv</exec_depend>

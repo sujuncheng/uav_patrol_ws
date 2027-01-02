@@ -25,6 +25,8 @@ def rows(path):
 
 
 def describe(event):
+    if "message" in event:
+        return event["message"]
     name = event.get("event", "")
     if name == "phase":
         return event["state"]
@@ -71,8 +73,14 @@ def telemetry(directory):
         points.append([round(t, 3), *[round(x, 4) for x in p],
                        [round(x, 4) for x in goal[:3]] if goal else None,
                        round(delay, 1) if delay is not None else None,
-                       row["state"], row.get("controller", "")])
-    return dict(points=points, events=sorted(timeline, key=lambda item: item[0]), reason=result.get("reason", "无终态记录"),
+                       row["state"], row.get("controller", ""),
+                       round(math.degrees(row["pose"][3]), 2) if len(row["pose"]) > 3 else None])
+    origin = None
+    config = directory/"config.json"
+    if "waypoint" in results[0] and config.is_file():
+        origin = json.loads(config.read_text())["mission"]["field"]["start"]
+    return dict(origin=origin, points=points, events=sorted(timeline, key=lambda item: item[0]),
+                reason=result.get("reason", "无终态记录"),
                 mode="PX4 SITL" if result.get("sitl") else
                      ("运动学仿真" if result.get("simulation") else "机载日志"))
 

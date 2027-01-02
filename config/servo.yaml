@@ -1,0 +1,37 @@
+# 巡防机构配置。串口与波特率只在底座 <机体>/servo/servo.yaml 维护。
+# 每路 channel 从 0 起算，开合角单位 °，latency_s 为指令到脱离的实测秒数。
+# position_flu_m 是从飞控原点到本投放口的 [前, 左, 上] 三轴偏移，单位 m。
+# idle_deg 长度决定 3 路或 6 路。未使用通道保持其空闲角，已投放通道保持打开。
+physical:
+  idle_deg: [90, 90, 90]
+  ack_timeout_s: 1.0
+  release_feedback_topic: ""   # 有独立脱离传感器时填写，类型为 patrol_mission/ReleaseStamped
+  outputs:
+    relay:  # 中继
+      channel: null
+      closed_deg: 90
+      open_deg: 0
+      position_flu_m: []
+      latency_s: null
+    fire:   # 消防
+      channel: null
+      closed_deg: 90
+      open_deg: 0
+      position_flu_m: []
+      latency_s: null
+    aid:    # 急救
+      channel: null
+      closed_deg: 90
+      open_deg: 0
+      position_flu_m: []
+      latency_s: null
+
+# 仿真示例。各机构单独定义，绝不回填实机缺项。
+simulation:
+  idle_deg: [90, 90, 90]
+  ack_timeout_s: 1.5
+  release_feedback_topic: /uav_servo/released
+  outputs:
+    relay: {channel: 0, closed_deg: 90, open_deg: 145, position_flu_m: [0.0, 0.0, 0.0], latency_s: 0.10}
+    fire:  {channel: 1, closed_deg: 90, open_deg: 145, position_flu_m: [0.0, 0.0, 0.0], latency_s: 0.10}
+    aid:   {channel: 2, closed_deg: 90, open_deg: 145, position_flu_m: [0.0, 0.0, 0.0], latency_s: 0.10}

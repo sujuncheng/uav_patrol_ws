@@ -15,6 +15,7 @@ import yaml
 PACKAGE = Path(__file__).resolve().parents[1] / "src/patrol_mission"
 sys.path.insert(0, str(PACKAGE / "src"))
 from patrol_mission import arena
+from patrol_mission.parameters import config, qr_heading, whole
 
 
 def tag(parent, tagname, text=None, **attrs):
@@ -132,8 +133,12 @@ def carpet(plan):
 
 
 def objects(world, plan, assets, run):
-    from patrol_mission.scene import Scene
-    scene = Scene(run/"templates", plan=plan)
+    from patrol_mission.scene import Scene, board_prints, _texture, _target, LABELS
+    if "fixed" in plan:
+        prints = board_prints(plan)
+        prints.update({label: _target(_texture(i)) for i, label in enumerate(LABELS)})
+    else:
+        prints = Scene(run/"templates", plan=plan).prints
     pub = plan["public"]
     for name, wall in pub["walls"].items():
         # Four solid boxes, leaving the entire 1 x 1 m opening free.
@@ -142,26 +147,36 @@ def objects(world, plan, assets, run):
         for label, a, b in (("south", bottom-center, -.50), ("north", .50, bottom+3.40-center)):
             if b-a > 1e-8:
                 part(link, label, (0, (a+b)/2, .75), (.58, .68, .73), size=(.052, b-a, 1.50))
-        for label, z in (("sill", .125), ("lintel", 1.375)):
-            part(link, label, (0, 0, z), (.20, .36, .44), size=(.052, 1., .25))
+        key = "start" if name == "left" else "landing"
+        h = plan["fixed"]["doors"][key][2] if "fixed" in plan else .75
+        for label, a, b in (("sill", 0., h-.50), ("lintel", h+.50, 1.50)):
+            if b-a > 1e-8:
+                part(link, label, (0, 0, (a+b)/2), (.20, .36, .44), size=(.052, 1., b-a))
     decal(model(world, "task_qr", *pub["qr"]), "task_qr", .60, .002,
-          scene.prints["task_qr"], assets)
+          prints["task_qr"], assets)
     for name, center in plan["markers"].items():
         decal(model(world, "marker_"+name, *center), "marker_"+name, .40, .002,
-              scene.prints["aruco"], assets)
+              prints["aruco"], assets)
     for name, center in plan["targets"].items():
         # 240 pixels across the outer ring, plus the 8 px margin on each side.
-        decal(model(world, "target_"+name, *center), name, .64, .002, scene.prints[name], assets)
+        decal(model(world, "target_"+name, *center), name, .64, .002, prints[name], assets)
     link = model(world, "rail", *pub["rail_center"])
     for i, offset in enumerate((-.22, .22)):
         part(link, "guide_%d" % i, (offset, 0, .006), (.22, .28, .33), size=(.03, 1.5, .012))
-    link = model(world, "target_person", *arena.person(plan, 0.), plan["person_z"], moving=True)
+    link = model(world, "target_person", *arena.person(plan, 0.), plan["person_z"], moving="fixed" not in plan)
     part(link, "board", (0, 0, -.008), (.86, .86, .86), size=(.64, .64, .016))
-    decal(link, "person", .64, .001, scene.prints["person"], assets)
+    decal(link, "person", .64, .001, prints["person"], assets)
 
 
 def generate(directory, plan, base):
     run = Path(directory).resolve()
+    gui = config("simulator")["gui"]
+    geometry = ["[geometry]"]
+    for key in ("x", "y", "width", "height"):
+        value = whole(gui[key], "gui."+key, 0 if key in ("x", "y") else 100, 32768)
+        geometry.append(f"{key}={value}")
+    (run/".gazebo").mkdir(parents=True, exist_ok=True)
+    (run/".gazebo/gui.ini").write_text("\n".join(geometry)+"\n")
     tree = ET.parse(base)
     world = tree.find("world")
     if world is None:
@@ -173,7 +188,8 @@ def generate(directory, plan, base):
     decal(model(world, "field_mat", 2.5, 2.5), "carpet", 5.4, 0., carpet(plan), assets)
     for i, (x, y) in enumerate(plan["pillars"], 1):
         link = model(world, "T%d" % i, x, y)
-        part(link, "post", (0, 0, .90), (.21, .30, .39), size=(.2, .2, 1.8))
+        side = plan["pillar_sides"][i-1] if "fixed" in plan else .2
+        part(link, "post", (0, 0, .90), (.21, .30, .39), size=(side, side, 1.8))
     objects(world, plan, assets, run)
     names = [m.get("name") for m in world.findall("model")]
     if len(set(names)) != len(names):
@@ -183,10 +199,17 @@ def generate(directory, plan, base):
     xml = minidom.parseString(ET.tostring(tree.getroot(), encoding="utf-8"))
     lines = xml.toprettyxml(indent="  ", encoding="utf-8").splitlines()
     (run/"patrol.world").write_bytes(b"\n".join(row for row in lines if row.strip())+b"\n")
-    # Plan stays in the fixture. The mission receives only public map and calibration data.
+    # Visual flight gets the public map only. Fixed flight uses its own surveyed layout.
     (run/"scene.json").write_text(json.dumps(plan, indent=2, allow_nan=False)+"\n")
     (run/"public.yaml").write_text(yaml.safe_dump(arena.flight_parameters(plan), sort_keys=False))
-    (run/"spawn.txt").write_text(values(*plan["public"]["start"])+"\n")
+    if "fixed" in plan:
+        from patrol_mission.fixed import FixedMission
+        from patrol_mission.parameters import simulated
+        cfg = simulated(arena.flight_parameters(plan), config("simulator"), run/"templates")
+        route = FixedMission(cfg["mission"], cfg["fixed"]).snapshot()
+        (run/"fixed_route.yaml").write_text(yaml.safe_dump(route, sort_keys=False))
+    field = plan["public"]
+    (run/"spawn.txt").write_text(values(*field["start"], qr_heading(field))+"\n")
 
 
 if __name__ == "__main__":
@@ -200,6 +223,9 @@ if __name__ == "__main__":
     try:
         plan, base = arena.load(args.config, args.objects, args.task, args.seed)
         generate(args.directory, plan, base)
-        print("生成场地", args.directory/"patrol.world", " 方案", plan["task"], "种子", plan["seed"])
+        if "fixed" in plan:
+            print("生成场地", args.directory/"patrol.world", "航点表", args.directory/"fixed_route.yaml")
+        else:
+            print("生成场地", args.directory/"patrol.world", " 方案", plan["task"], "种子", plan["seed"])
     except (ValueError, TypeError, KeyError, OSError, ET.ParseError, yaml.YAMLError) as e:
         sys.exit("场地生成失败  " + str(e))

@@ -12,11 +12,15 @@ if link is None:
     raise SystemExit("Iris base_link missing")
 # Stock Iris props span nearly 0.7 m. Keep motor dynamics and inertias, but use
 # the mission's protected cross-section for contacts in this run's SDF only.
-cfg = Path(__file__).resolve().parents[1]/"src/patrol_mission/config/vehicle.example.yaml"
-size = yaml.safe_load(cfg.read_text())["mission"]
-radius = size["radius"]
+run = Path(sys.argv[2]).resolve().parent
+flight = yaml.safe_load((run/"flight.yaml").read_text())
+if not flight["simulation"] or not flight["sitl"]:
+    raise SystemExit("Expected a SITL configuration")
+sitl = yaml.safe_load((run/"simulator.yaml").read_text())["sitl"]
+r = sitl["range"]
+radius = flight["mission"]["radius"]
 scale = radius / .39
-gear = 1.40*size.get("gear_radius", radius*.82)
+gear = 1.40*radius*.82
 footprint = link.find("collision/geometry/box/size")
 mesh = link.find("visual/geometry/mesh/scale")
 if footprint is None or mesh is None:
@@ -39,21 +43,25 @@ for rotor in tree.findall("./model/link"):
     visual.find("pose").text = " ".join(str(scale*float(v)) for v in rotor.findtext("pose").split())
     visual.find("geometry/mesh/scale").text = f"{scale} {scale} {scale}"
     link.append(visual)
-link.append(ET.fromstring("""
+def vector(values):
+    return " ".join("%.12g" % v for v in values)
+
+
+link.append(ET.fromstring(f"""
 <sensor name="height_agl" type="ray">
-  <pose>0.18 0 -0.042 1.570796327 1.570796327 0</pose>
-  <update_rate>50</update_rate>
+  <pose>{vector(r["xyz"])} 1.570796327 1.570796327 0</pose>
+  <update_rate>{r["hz"]}</update_rate>
   <always_on>true</always_on>
   <ray>
-    <scan><horizontal><samples>15</samples><resolution>1</resolution>
-      <min_angle>-0.44</min_angle><max_angle>0.44</max_angle></horizontal></scan>
-    <range><min>0.003</min><max>6</max><resolution>0.001</resolution></range>
+    <scan><horizontal><samples>{r["rays"]}</samples><resolution>1</resolution>
+      <min_angle>{-r["fov"]/2}</min_angle><max_angle>{r["fov"]/2}</max_angle></horizontal></scan>
+    <range><min>{r["min_m"]}</min><max>{r["max_m"]}</max><resolution>0.001</resolution></range>
   </ray>
   <plugin name="v9_floor_range" filename="libgazebo_ros_laser.so">
     <robotNamespace>/</robotNamespace>
-    <topicName>/v9/floor_scan</topicName><frameName>floor_laser</frameName>
-    <updateRate>50</updateRate>
-    <gaussianNoise>0.0003</gaussianNoise><alwaysOn>true</alwaysOn>
+    <topicName>{r["scan_topic"]}</topicName><frameName>floor_laser</frameName>
+    <updateRate>{r["hz"]}</updateRate>
+    <gaussianNoise>{r["noise_m"]}</gaussianNoise><alwaysOn>true</alwaysOn>
   </plugin>
 </sensor>"""))
 # The lidar is integrated into the simulated airframe. Retain its inertia
@@ -67,7 +75,7 @@ lidar.set("name", "lidar0")
 ray = lidar.find("./link/sensor[@type='ray']/pose")
 if ray is None:
     raise SystemExit("PX4 downward range sensor missing")
-ray.text = "0.28 0 0.22 0 1.57079633 0"
+ray.text = vector(sitl["px4_lidar_flu"])+" 0 1.57079633 0"
 visual = lidar.find("./link/visual")
 if visual is not None:
     pose = visual.find("pose")

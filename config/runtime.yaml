@@ -1,0 +1,51 @@
+# 底座的 ROS 接口和巡防会话，时间单位 s。仿真和实机共用。
+topics:
+  velocity: /uav_ctrl/cmd_vel
+  pose_ref: /uav_ctrl/cmd_pose_ref
+  touchdown: /uav_ctrl/cmd_touchdown
+  state: /uav_ctrl/state
+  ready: /uav_ctrl/ready
+  land: /uav_ctrl/land
+  servo_command: /uav_servo/command
+  servo_ack: /uav_servo/ack
+  rc: /mavros/rc/in
+  phase: /patrol/phase
+  start: /patrol/start
+  abort: /patrol/abort
+sensors:
+  pose_topic: /mavros/local_position/pose
+  cloud_topic: /cloud_registered
+  cloud_frame: camera_init
+  sync:
+    info_s: 0.12
+    cloud_s: 0.25
+    pose_s: 0.10
+    range_s: 0.12
+    min_vertical: 0.85
+    landing_window_s: 0.30
+    landing_span_s: 0.15
+    landing_drift: 0.05
+    landing_vertical: 0.95
+timing:
+  loop_period_s: 0.038
+  log_period_s: 0.095
+  preflight_s: 180.0
+  controller_s: 0.60
+  loop_stall_s: 1.0
+  velocity_accept_s: 1.0
+  pose_s: 0.25
+  image_s: 0.60
+  cloud_s: 0.75
+  future_s: 0.05
+  cloud_future_s: 0.08
+  release_check_s: 0.25
+  release_feedback_s: 1.50
+  land_service_s: 1.0
+  land_accept_s: 2.0
+  land_timeout_s: 30.0
+  start_height: 0.10
+  stopped_height: 0.09
+  rc_gap_s: 0.50
+  rc_age_s: 0.25
+  rc_low: 1300
+  rc_high: 1700

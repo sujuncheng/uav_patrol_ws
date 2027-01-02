@@ -2,18 +2,25 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+if __package__:
+    from .visual_case import VisualCase
+else:
+    from visual_case import VisualCase
 from unittest.mock import Mock, patch
 import yaml
 
-from patrol_mission.configuration import Settings
+from patrol_mission.configuration import Settings, write_simulator
+from patrol_mission.parameters import config, public_parameters, simulated
 from patrol_mission.runner import Round
 from patrol_mission.scene import Scene
 
 
-class ConfigurationTest(unittest.TestCase):
+class ConfigurationTest(VisualCase):
     def setUp(self):
-        path = Path(__file__).resolve().parents[1]/"src/patrol_mission/config/vehicle.example.yaml"
-        self.cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.sim = config("simulator")
+        self.cfg = simulated(public_parameters(), self.sim, ".")
+        self.cfg.update(calibrated=False, simulation=False)
+        self.cfg["perception"]["template_dir"] = ""
 
     def test_simulated_height_sensors_are_added_to_a_copy(self):
         import subprocess
@@ -33,6 +40,9 @@ class ConfigurationTest(unittest.TestCase):
                       <visual><geometry><mesh><scale>1 1 1</scale></mesh></geometry></visual>
                       </link></model></sdf>"""
             src.write_text(iris)
+            cfg = simulated(public_parameters(), self.sim, tmp, sitl=True)
+            write_simulator(Path(tmp), self.sim)
+            (Path(tmp)/"flight.yaml").write_text(yaml.safe_dump(cfg))
             subprocess.run([sys.executable, str(root/"scripts/add_range.py"), str(src), str(out)],
                            check=True)
             self.assertEqual(src.read_text(), iris)
@@ -42,14 +52,11 @@ class ConfigurationTest(unittest.TestCase):
             proxy = model.find("link/collision[@name='guard']")
             self.assertAlmostEqual(float(proxy.findtext("geometry/cylinder/radius")),
                                    self.cfg["mission"]["radius"])
-            launch = ET.parse(root/"src/patrol_mission/launch/sim.launch")
-            params = {v.get("name"): v.get("value") for v in launch.findall("node/param")}
-            self.assertEqual(params["sensors/range_topic"], "/floor_range")
-            self.assertAlmostEqual(float(params["sensors/ground_range"]),
+            mount = cfg["sensors"]["range_xyz"]
+            self.assertEqual(cfg["sensors"]["range_topic"], self.sim["sitl"]["range"]["topic"])
+            self.assertAlmostEqual(cfg["sensors"]["ground_range"],
                                    .055+float(model.findtext("link/sensor/pose").split()[2]))
-            mount = launch.find("node/rosparam[@param='sensors/range_xyz']")
-            self.assertEqual(list(map(float, model.findtext("link/sensor/pose").split()[:3])),
-                             yaml.safe_load(mount.text))
+            self.assertEqual(list(map(float, model.findtext("link/sensor/pose").split()[:3])), mount)
             self.assertEqual(lidar.read_text(), sensor)
             nested = model.find("model[@name='lidar0']")
             self.assertIsNone(nested.find("pose"))  # no added lever on model inertia
@@ -66,7 +73,10 @@ class ConfigurationTest(unittest.TestCase):
             publisher.assert_not_called()
 
     def test_valid_local_configuration(self):
-        self.cfg["calibrated"] = True
+        self.cfg.update(calibrated=True, airframe=dict(directory="/unit-test"))
+        self.cfg["sensors"].update(camera_info=dict(width=640, height=640),
+                                   camera_xyz=[0, 0, 0],
+                                   body_from_optical=[[0, -1, 0], [-1, 0, 0], [0, 0, -1]])
         self.cfg["start_channel"] = 7
         with TemporaryDirectory() as tmp:
             Scene(tmp)
@@ -88,11 +98,13 @@ class ConfigurationTest(unittest.TestCase):
             self.assertIn(label, str(exc.exception))
 
     def test_distance_sources(self):
+        self.cfg["simulation"] = True
         self.cfg["sensors"]["cloud_topic"] = ""
         with self.assertRaisesRegex(ValueError, "sensors"):
             Settings(self.cfg, simulation=True)
 
     def test_simulation_requires_isolation(self):
+        self.cfg.update(simulation=True, sitl=True)
         with patch("rospy.get_param", return_value=True), patch.dict("os.environ", V9_ISOLATED=""):
             with self.assertRaisesRegex(ValueError, "isolated network"):
                 Round(self.cfg, Mock())
@@ -101,6 +113,7 @@ class ConfigurationTest(unittest.TestCase):
         from mavros_msgs.msg import RCIn
         import rospy
         control = Mock(start=None, signal_channel=3, last_rc=0., low=False)
+        control.timing = self.cfg["timing"]
         msg = RCIn(channels=[1000, 1000, 1900])
 
         def send(t, pwm):
@@ -120,6 +133,7 @@ class ConfigurationTest(unittest.TestCase):
 
     def test_release_feedback_link_drops_after_preflight(self):
         control = Mock(entered_control=True, ctrl=("VEL_CTRL", 0.), start=2., release_topic="/release")
+        control.timing = self.cfg["timing"]
         control.active.return_value = True
         control.release_sub.get_num_connections.return_value = 0
         event = dict(payload="fire", detection={"t": 8.})

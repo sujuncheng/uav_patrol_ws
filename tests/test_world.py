@@ -1,10 +1,15 @@
 """World generation and fixture integration, no ROS master or hardware."""
 import json
+import runpy
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+if __package__:
+    from .visual_case import VisualCase
+else:
+    from visual_case import VisualCase
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -16,7 +21,7 @@ from patrol_mission.mission import Mission
 from patrol_mission.sensors import Frames
 
 ROOT = Path(__file__).resolve().parents[1]
-CFG = ROOT / "src/patrol_mission/config"
+CFG = ROOT / "config"
 
 
 def pose(node):
@@ -27,13 +32,13 @@ def size(node):
     return np.fromstring(node.findtext("geometry/box/size"), sep=" ")
 
 
-class WorldTest(unittest.TestCase):
+class WorldTest(VisualCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="v9 world ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.cfg = yaml.safe_load((CFG/"simulation.yaml").read_text())
-        self.cfg["base_world"] = str(CFG/self.cfg["base_world"])
+        self.cfg.update(yaml.safe_load((CFG/self.cfg.pop("field")).read_text()))
         self.objects = yaml.safe_load((CFG/"objects.yaml").read_text())
 
     def generate(self, *args):
@@ -51,8 +56,10 @@ class WorldTest(unittest.TestCase):
         self.mission = Mission(self.params["mission"])
         self.assertEqual(self.mission.start, tuple(self.plan["public"]["start"]))
         np.testing.assert_allclose(Frames(self.params["sensors"]).origin, [*self.mission.start, 0])
-        self.assertEqual([float(s) for s in (self.root/"spawn.txt").read_text().split()],
-                         list(self.mission.start))
+        spawn = np.fromstring((self.root/"spawn.txt").read_text(), sep=" ")
+        dx, dy = np.subtract(self.mission.qr, self.mission.start)
+        np.testing.assert_allclose(spawn, [*self.mission.start, np.arctan2(dy, dx)])
+        self.assertAlmostEqual(self.mission.heading, spawn[2])
         for key in ("gates", "targets", "motion", "markers", "pillars", "task", "layout", "seed"):
             self.assertNotIn(key+":", (self.root/"public.yaml").read_text())
         for i, xy in enumerate(self.plan["pillars"], 1):
@@ -83,6 +90,33 @@ class WorldTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             arena.load(objects=path)
 
+    def test_review_uses_the_full_footprint_and_finite_wall(self):
+        overlaps = runpy.run_path(str(ROOT/"scripts/review.py"))["overlaps_wall"]
+        wall = self.cfg["walls"]["right"]
+        self.assertFalse(overlaps(3.13, .59, wall, .25))  # Parking board south of the wall.
+        self.assertTrue(overlaps(3.13, 1.38, wall, .25))  # Guard reaches the wall end.
+        ys = np.array([.59, 1.38, 3.1, 4.90, 5.26])
+        np.testing.assert_array_equal(overlaps(np.full_like(ys, 3.13), ys, wall, .25),
+                                      [False, True, True, True, False])
+        self.assertFalse(overlaps(3.1, 3.1, wall, .25))
+
+    def test_review_detects_uncommanded_changes_of_heading(self):
+        verify = runpy.run_path(str(ROOT/"scripts/review.py"))["review_heading"]
+        heading = np.pi/2
+        spawn = self.root/"spawn.txt"
+        trace = [dict(state="TAKEOFF", pose=[.45, .7, 0., heading-.01],
+                      goal=[.45, .7, 1.15, heading])]
+        spawn.write_text(".45 .7 0")
+        with self.assertRaisesRegex(ValueError, "Spawn"):
+            verify(self.root, self.cfg, trace)
+        spawn.write_text(f".45 .7 {heading}")
+        report = verify(self.root, self.cfg, trace)
+        self.assertAlmostEqual(report["target_deg"], 90.)
+        self.assertAlmostEqual(report["max_error_to_qr_deg"], np.degrees(.01))
+        trace[0]["goal"][-1] = 0.
+        with self.assertRaisesRegex(ValueError, "heading"):
+            verify(self.root, self.cfg, trace)
+
     def test_invalid_columns(self):
         self.objects["pillars"]["T1"] = self.objects["pillars"]["T2"]
         self.invalid()
@@ -95,7 +129,7 @@ class WorldTest(unittest.TestCase):
 
     def test_published_map_and_hidden_placements(self):
         import cv2
-        self.cfg.update(start=[.5, .65], qr=[.5, 1.75], aruco_id=12, rail_center=[4.18, 2.53])
+        self.cfg.update(start=[.5, .65], qr=[.39, 1.75], aruco_id=12, rail_center=[4.18, 2.53])
         self.cfg["walls"]["left"].update(x=1.04, door_y=1.87)
         self.objects["targets"]["airport"] = [2.49, 3.31]
         self.objects["pillars"]["T1"] = [1.77, 3.06]

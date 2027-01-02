@@ -1,0 +1,45 @@
+enabled: true  # true 启用纯定点演练。false 忽略下方全部参数，仍用视觉与在线避障。
+# 以起飞时的无人机中心 H 为 (0, 0, 0)，东 +X，北 +Y，上 +Z，单位 m。
+# 任务码可选 airport / port / parking 加空格和 north / south。仿真可用 --task 临时覆盖。
+qr:
+  center: [0.00, 1.20]
+  text: "airport north"
+
+# 门洞中心 [x, y, z]，依次为起点侧、降落区侧。墙的南端沿用 field.yaml。
+doors:
+  start:   [0.55, 1.20, 0.75]
+  landing: [2.95, 2.40, 0.75]
+
+# 正方形柱子。center 为中心，side 为完整边长。
+pillars:
+  T1: {center: [1.15,  2.42], side: 0.20}
+  T2: {center: [2.33,  3.57], side: 0.20}
+  T3: {center: [2.35,  1.15], side: 0.20}
+  T4: {center: [1.00,  0.09], side: 0.20}
+  T5: {center: [1.80, -0.23], side: 0.20}
+
+# 各投放板中心。中继按任务码三选一，消防固定 fire，最后在 person 定点投急救包。
+targets:
+  airport: [2.26,  2.40]
+  port:    [1.07,  3.76]
+  parking: [2.52, -0.08]
+  fire:    [1.22,  1.20]
+  person:  [3.85,  1.80]
+
+# 降落标记中心，直接使用这里的点，不飞计分圆的名义圆心。
+landing_markers:
+  north: [3.94,  3.66]
+  south: [3.79, -0.08]
+
+flight:
+  drop_z: 0.70              # 三次投放时飞控相对起飞面的高度，低于 mission.search_z
+  hold_s: 0.55              # 识别和投放前连续稳定的时间，另等待舵机回执和脱离
+  waypoint_tolerance: 0.055 # 过渡点到达容差
+  position_gain_xy: 1.85    # 按航点水平误差修正参考，1.0 表示不修正
+  damping_s: 0.55           # 按水平实测速度抑制过冲，修正量不超过 tracking_reserve
+  reference_lead: 0.38      # 位置参考点离实测位置的最大距离，须小于底座 max_carrot_dist
+  reference_period_s: 0.02  # 持续发送 POSE_REF / TOUCHDOWN
+  landing_align_xy: 0.016  # 转入垂降前的最大水平误差，m
+  landing_speed: 0.025      # 降落前允许的最大实测速度，m/s
+  touchdown_entry_z: 0.12   # 在降落码上方稳住，随后交给底座 OFFBOARD 垂降
+  landing_tolerance: 0.12   # 落地后相对所选二维码的最大水平误差

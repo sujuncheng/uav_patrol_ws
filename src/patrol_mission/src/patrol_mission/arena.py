@@ -2,48 +2,11 @@
 import math
 from pathlib import Path
 
-import yaml
+from .parameters import config as read_config, directory, keys, number, package, public_parameters, read, xy
 
 
 def default_config():
-    pkg = Path(__file__).resolve().parents[2]
-    if not (pkg / "config/simulation.yaml").is_file():  # Catkin install space
-        import rospkg
-        pkg = Path(rospkg.RosPack().get_path("patrol_mission"))
-    return pkg / "config/simulation.yaml"
-
-
-class _Loader(yaml.SafeLoader):
-    def construct_mapping(self, node, deep=False):
-        result = super().construct_mapping(node, deep)
-        if len(result) != len(node.value):
-            raise ValueError("YAML 有重复的字段，行号 %d" % (node.start_mark.line+1))
-        return result
-
-
-def read(path):
-    data = yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader)
-    if not isinstance(data, dict):
-        raise ValueError("需要 YAML 映射 " + str(path))
-    return data
-
-
-def keys(value, expected, key):
-    if not isinstance(value, dict) or set(value) != set(expected):
-        raise ValueError(key + " 需要且只允许字段 " + ", ".join(expected))
-    return value
-
-
-def number(value, name, low, high):
-    if type(value) not in (float, int) or not low <= value <= high or not math.isfinite(value):
-        raise ValueError(f"{name} 应在 [{low}, {high}] 范围内")
-    return float(value)
-
-
-def xy(value, name, radius):
-    if not isinstance(value, list) or len(value) != 2:
-        raise ValueError(name + " 应为 [x, y]")
-    return [number(v, name, radius, 5.-radius) for v in value]
+    return directory() / "simulation.yaml"
 
 
 def prepare(config, objects, seed):
@@ -52,7 +15,10 @@ def prepare(config, objects, seed):
     seed = cfg["seed"] if seed is None else seed
     if type(seed) is not int or not 0 <= seed <= 2147483647:
         raise ValueError("seed 应为 0～2147483647 的整数")
-    world = (path.parent / cfg["base_world"]).resolve()
+    prefix = "package://patrol_mission/"
+    filename = cfg["base_world"]
+    world = (package()/filename[len(prefix):] if filename.startswith(prefix)
+             else path.parent/Path(filename).expanduser()).resolve()
     file = Path(objects).expanduser().resolve() if objects else None
     return cfg, path.parent, world, file, seed
 
@@ -67,37 +33,47 @@ def validate_columns(columns):
 
 def load(config=None, objects=None, task=None, seed=None):
     import numpy as np
-    from .perception import LABELS, TASK_CODES
-    cfg, root, world, path, seed = prepare(config, objects, seed)
-    keys(cfg, ("base_world", "objects", "seed", "task", "start", "qr", "walls",
-               "circles", "rail_center", "person_z", "aruco_id"), "simulation")
+    from .parameters import LABELS, TASK_CODES
+    from .fixed import field_parameters, selected
+    data = selected()
+    if data and (objects or seed not in (None, 0)):
+        raise ValueError("纯定点只使用 fixed.yaml，不接受 --objects 或非零 --seed")
+    cfg, root, world, path, seed = prepare(config, objects, 0 if data else seed)
+    if data:
+        fields = read(root / cfg["field"]) if "field" in cfg else read_config("field")
+        if task is not None:
+            data["qr"]["text"] = task
+        params, layout = field_parameters(fields, data)
+        public = params["mission"]["field"]
+        return dict(public=public, fixed=data, task=layout.task, seed=0,
+                    pillars=layout.columns, pillar_sides=layout.sides,
+                    targets={k: layout.targets[k] for k in LABELS[:4]},
+                    person_center=layout.targets["person"], markers=layout.markers,
+                    aruco_id=fields["aruco_id"], person_z=fields["person_z"],
+                    aruco_dictionary="DICT_4X4_1000",
+                    motion=dict(travel=1.5, initial=0., speed=0., direction="north", delay=0.)), world
+    # Old standalone scene files may still inline the public map.
+    jitter = cfg.pop("jitter", None)
+    if jitter is None:
+        jitter = read_config("simulation")["jitter"]
+    keys(jitter, ("pillar", "target", "marker"), "jitter")
+    for k, v in jitter.items():
+        number(v, "jitter."+k, 0., 5.)
+    if "field" in cfg:
+        fields = read(root / cfg.pop("field"))
+    else:
+        fields = {k: cfg.pop(k) for k in list(cfg) if k not in ("base_world", "objects", "seed", "task")}
+    keys(cfg, ("base_world", "objects", "seed", "task"), "simulation")
+    params = public_parameters(fields)
+    public = params["mission"]["field"]
+    left, right = (public["walls"][name]["x"] for name in ("left", "right"))
+    circles, rail = public["circles"], public["rail_center"]
+    sides = ("south", "north")
     obj = read(path or root/cfg["objects"])
     keys(obj, ("pillars", "targets", "marker_offsets", "motion"), "objects")
     task = cfg["task"] if task is None else task
     if task not in TASK_CODES:
         raise ValueError("无效任务码 " + str(task))
-    start, qr = (xy(cfg[k], k, .30) for k in ("start", "qr"))
-    walls = keys(cfg["walls"], ["left", "right"], "walls")
-    for name, w in walls.items():
-        keys(w, ["x", "south_y", "door_y"], name)
-        number(w["x"], name+".x", .026, 4.974)
-        bottom = number(w["south_y"], name+".south_y", 0., 1.60)
-        number(w["door_y"], name+".door_y", bottom+.50, bottom+2.90)
-    left, right = walls["left"]["x"], walls["right"]["x"]
-    if left >= right or max(start[0], qr[0])+.30 > left-.026:
-        raise ValueError("请核对墙体、起飞坪和任务码的东西位置")
-    sides = ("south", "north")
-    circles = keys(cfg["circles"], sides, "circles")
-    for name in sides:
-        xy(circles[name], name, .50)
-    rail = xy(cfg["rail_center"], "rail_center", .30)
-    if not .75 <= rail[1] <= 4.25:
-        raise ValueError("轨道本体超出场地")
-    height = number(cfg["person_z"], "person_z", .03, .49)
-    if type(cfg["aruco_id"]) is not int or not 0 <= cfg["aruco_id"] < 50:
-        raise ValueError("aruco_id 需要是 0～49 的整数")
-    # Only V9 public geometry and instrument calibration reach the controller.
-    public = dict(start=start, qr=qr, walls=walls, circles=circles, rail_center=rail)
     motion = keys(obj["motion"], ("travel", "initial", "speed", "direction", "delay"), "motion")
     span = number(motion["travel"], "motion.travel", .001, 1.50)
     number(motion["initial"], "motion.initial", -span/2, span/2)
@@ -115,8 +91,8 @@ def load(config=None, objects=None, task=None, seed=None):
     sites = np.array([xy(targets[k], k, .30) for k in LABELS[:4]])
     rng = np.random.RandomState(seed)
     if seed:
-        columns += rng.uniform(-.06, .06, columns.shape)
-        sites += rng.uniform(-.04, .04, sites.shape)
+        columns += rng.uniform(-jitter["pillar"], jitter["pillar"], columns.shape)
+        sites += rng.uniform(-jitter["target"], jitter["target"], sites.shape)
         rng.shuffle(sites)
     columns = columns.tolist()
     sites = dict(zip(LABELS[:4], sites.tolist()))
@@ -140,16 +116,20 @@ def load(config=None, objects=None, task=None, seed=None):
             raise ValueError("marker_offsets 应为 [dx, dy]")
         dx, dy = (number(v, name, -.30, .30) for v in offset)
         if seed:
-            dx, dy = rng.uniform(-.12, .12, 2)
+            dx, dy = rng.uniform(-jitter["marker"], jitter["marker"], 2)
         if math.hypot(abs(dx)+.20, abs(dy)+.20) > .50:
             raise ValueError(name+" 标记板越出计分圆")
         markers[name] = [circles[name][0]+dx, circles[name][1]+dy]
     return dict(public=public, task=task, seed=seed, pillars=columns, targets=sites,
-                markers=markers, aruco_id=cfg["aruco_id"], person_z=height, motion=motion), world
+                markers=markers, aruco_id=fields["aruco_id"], person_z=fields["person_z"],
+                aruco_dictionary=read_config("perception")["aruco_dictionary"],
+                camera=read_config("simulator")["camera"], motion=motion), world
 
 
 def person(plan, elapsed):
     """Triangular motion measured from the referee signal. Never use wall time."""
+    if "fixed" in plan:
+        return tuple(plan["person_center"])
     x, y = plan["public"]["rail_center"]
     m = plan["motion"]
     length = m["travel"]
@@ -159,7 +139,8 @@ def person(plan, elapsed):
 
 
 def flight_parameters(plan):
-    public = plan["public"]
-    return dict(mission=dict(field=public, person_z=plan["person_z"]),
-                sensors=dict(field_start=public["start"], walls=public["walls"]),
-                perception=dict(aruco_id=plan["aruco_id"], plane_z=dict(person=plan["person_z"])))
+    fields = dict(plan["public"], aruco_id=plan["aruco_id"], person_z=plan["person_z"])
+    if "fixed" in plan:
+        from .fixed import field_parameters
+        return field_parameters(fields, plan["fixed"])[0]
+    return public_parameters(fields)

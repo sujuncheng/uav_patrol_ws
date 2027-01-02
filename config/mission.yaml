@@ -1,0 +1,104 @@
+# 所有位置使用净场坐标（向东 X、向北 Y），距离 m，时间 s，速度 m/s。
+# 这里只是搜索时的取景点，目标、障碍和人员运动由传感器测量。
+mission:
+  search_z: 1.15
+  liftoff_z: 0.08
+  land_height: 0.58
+  margin: 0.045             # 机体半径之外的硬净空
+  tracking_reserve: 0.075   # 优先留下的额外跟踪余量
+  search:
+    # points 的参考墙轴。墙体移动时按新墙距等比例换算 X，填 null 则直接用绝对坐标。
+    reference_walls_x: [1.00, 3.40]
+    points:                 # 按顺序巡查，发现目标时可提前转向投放点
+      - [1.64, 2.00]
+      - [1.64, 3.10]
+      - [1.64, 4.30]
+      - [2.68, 4.30]
+      - [2.68, 3.10]
+      - [2.68, 2.00]
+      - [2.68, 0.72]
+      - [1.68, 0.72]
+    offsets:                # 原取景点被挡住时允许的备选偏移
+      - [0, 0]
+      - [0.38, 0]
+      - [-0.38, 0]
+      - [0.54, 0]
+      - [-0.54, 0]
+      - [0, 0.46]
+      - [0, -0.46]
+      - [0, 0.59]
+      - [0, -0.59]
+      - [0.40, 0.34]
+      - [-0.40, -0.34]
+      - [0.40, -0.34]
+      - [-0.40, 0.34]
+    wall_clearance: 0.34
+    tolerance: 0.08
+    hold_s: 0.28
+  route:
+    corner_clearance: 0.055
+    replan_distance: 0.025
+    waypoint_tolerance: 0.028
+    door_z: 0.75
+    door_standoff: 0.47
+    door_exit_margin: 0.035
+    bypass_clearance: 0.74
+    bypass_allowed: true
+  observation:
+    history_frames: 20
+    confirm_frames: 3
+    max_age_s: 0.35
+    gap_s: 0.60
+    max_jump: 0.24
+    qr_radius: 0.22
+    qr_timeout_s: 22.0
+    rail_half_width: 0.32
+    rail_half_length: 1.02
+  settle:
+    tolerance: 0.045
+    hold_s: 0.12
+    speed: 0.085
+    speed_window_s: 0.22
+    start_radius: 0.19
+    climb_tolerance: 0.055
+    qr_tolerance: 0.085
+    static_tolerance: 0.048
+    static_hold_s: 0.25
+    static_release_radius: 0.06
+    reacquire_s: 2.0
+    marker_tolerance: 0.07
+    marker_hold_s: 0.25
+    landing_hold_s: 0.40
+    touchdown_z: 0.05
+  tracking:                 # 滑轨靶
+    window_s: 0.85
+    min_frames: 4
+    min_span_s: 0.22
+    slope_interval_s: 0.12
+    fit_tolerance: 0.04
+    stationary_speed: 0.045
+    center_wait_s: 14.0
+    tolerance: 0.06
+    hold_s: 0.12
+    release_radius: 0.075
+
+guidance:                   # 任务速度引导，底座另行执行安全限幅
+  position_gain: 2.0
+  horizontal_damping: 0.0
+  horizontal_limit: 0.70
+  vertical_limit: 0.38
+  yaw_rate_limit: 0.50      # rad/s
+  speed_window_s: 0.22
+  min_span_s: 0.08
+
+mapping:                    # 巡防柱体聚类，单位 m
+  history_scans: 8
+  resolution: 0.04
+  dilation_cells: 3
+  min_points: 12
+  min_span_z: 0.45
+  min_z: 0.25
+  max_z: 1.85
+  wall_filter: 0.07
+  edge_filter: 0.02
+  merge_distance: 0.18

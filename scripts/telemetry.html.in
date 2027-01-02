@@ -22,17 +22,18 @@ small{display:block;color:#486171;margin-top:12px}
 <main><h1 id="title"></h1><p id="summary"></p>
 <div class="grid"><section><h2>估计位置与当前目标</h2>
 <svg id="map" viewBox="-25 -23 450 452" aria-label="左下角为原点，向东和向北为正，单位米"></svg>
-<small>深绿线为已飞轨迹，折点按日志采样连接。橙色空心圆表示该时刻的导航目标。</small>
+<small>深绿线为已飞轨迹，折点按日志采样连接。橙色空心圆表示该时刻的导航目标。箭头为机头方向，正东为 0°，正北为 90°。</small>
 </section><section>
 <h2>离地高度（米）</h2><svg id="alt" viewBox="0 0 482 163"></svg>
-<h2>感知帧距当前采样的时间（毫秒）</h2><svg id="age" viewBox="0 0 482 163"></svg>
+<h2 id="ageTitle">感知帧距当前采样的时间（毫秒）</h2><svg id="age" viewBox="0 0 482 163"></svg>
 <div id="data"></div></section></div>
 <aside><b id="time"></b><input id="slider" aria-label="采样序号" type="range" min="0" step="1"></aside>
 <section><h2>任务事件</h2><div id="events"></div></section>
-<small>横轴为发令后的秒数。点击图表或事件可定位。虚线为目标高度。任务把降落交给底座后可不再处理新图像。页面只读取任务端记录，不能据此判定真实碰撞、投放命中、定位精度或裁判得分。</small>
+<small>横轴为发令后的秒数。点击图表或事件可定位。虚线为目标高度。页面只读取任务端记录，不能据此判定真实碰撞、投放命中、定位精度或裁判得分。</small>
 </main>
 <script>
-const {points:p,events:e,mode,reason}=__TELEMETRY__;
+const {points:p,events:e,mode,reason,origin}=__TELEMETRY__;
+const [ox,oy]=origin||[0,0];
 const $=id=>document.getElementById(id),last=p.length-1,total=Math.max(.01,p[last][0]),fg='#067a70',accent='#c86d1f';
 $('title').textContent=document.title;
 $('summary').textContent=mode+'　·　记录 '+p.length+' 个采样点　·　结束原因 '+reason;
@@ -43,11 +44,17 @@ function add(parent,tag,attr={},s=''){
 }
 const line=(panel,x1,y1,x2,y2,stroke,w=1)=>add(panel,'line',{x1,y1,x2,y2,stroke,'stroke-width':w});
 const map=$('map');
+if(origin){
+ $('ageTitle').textContent='定位采样延迟（毫秒）';
+ $('summary').textContent+='　·　纯定点，坐标原点为 H';
+ map.setAttribute("aria-label","以 H 为原点，向东和向北为正，单位米");
+ map.setAttribute("viewBox","-39 -23 472 452");
+}
 const X=x=>x*80,Y=y=>400-y*80;
 for(let i=0;i<=5;i++){
  line(map,X(i),0,X(i),400,'#d6e2e7');line(map,0,Y(i),400,Y(i),'#d6e2e7');
- add(map,'text',{x:X(i),y:418,'text-anchor':'middle'},i);
- add(map,'text',{x:-12,y:Y(i)+4,'text-anchor':'middle'},i);
+ add(map,'text',{x:X(i),y:418,'text-anchor':'middle'},+(i-ox).toFixed(2));
+ add(map,'text',{x:origin?-18:-12,y:Y(i)+4,'text-anchor':'middle'},+(i-oy).toFixed(2));
 }
 add(map,'text',{x:360,y:-7},'北 ↑');
 const route=p.map(v=>X(v[1])+','+Y(v[2]));
@@ -55,7 +62,7 @@ add(map,'polyline',{points:route.join(' '),fill:'none',stroke:'#a7b6bf','stroke-
 const path=add(map,'polyline',{fill:'none',stroke:fg,'stroke-width':3});
 const connector=line(map,0,0,0,0,accent,1.5);
 const marker=add(map,'circle',{r:7,fill:'none',stroke:accent,'stroke-width':2});
-const drone=add(map,'circle',{r:6,fill:fg,stroke:'white','stroke-width':1.5});
+const drone=add(map,'path',{fill:fg,stroke:'white','stroke-width':1.5});
 const cursors=[], buttons=[], tx=t=>38+430*t/total;
 const ceiling=4;
 
@@ -99,15 +106,16 @@ for(const [t,label] of e){
  buttons.push([b,t]);
 }
 function draw(i){
- const [t,x,y,z,g,age,state,ctrl]=p[i];
+ const [t,x,y,z,g,age,state,ctrl,yaw]=p[i];
  $('slider').value=i;$('time').textContent=t.toFixed(2)+' / '+total.toFixed(2)+' s';
  path.setAttribute('points',route.slice(0,i+1).join(' '));
- drone.setAttribute('cx',X(x));drone.setAttribute('cy',Y(y));
+ drone.setAttribute('d',yaw==null?'M-6 0a6 6 0 1 0 12 0a6 6 0 1 0 -12 0':'M12 0L-8 -8L-4 0L-8 8Z');
+ drone.setAttribute('transform','translate('+X(x)+','+Y(y)+') rotate('+(-yaw)+')');
  marker.style.display=connector.style.display=g?'':'none';
  if(g){marker.setAttribute('cx',X(g[0]));marker.setAttribute('cy',Y(g[1]));
  connector.setAttribute('x1',X(x));connector.setAttribute('x2',X(g[0]));connector.setAttribute('y1',Y(y));connector.setAttribute('y2',Y(g[1]))}
  for(const update of cursors)update(i,t);
- $('data').textContent=state+' · '+ctrl+'　X '+x.toFixed(2)+'　Y '+y.toFixed(2)+'　Z '+z.toFixed(2)+'　感知帧 '+(age==null?'未知':age.toFixed(1)+' ms');
+ $('data').textContent=state+' · '+ctrl+'　X '+(x-ox).toFixed(2)+'　Y '+(y-oy).toFixed(2)+'　Z '+z.toFixed(2)+(yaw==null?'':'　航向 '+yaw.toFixed(1)+'°')+(origin?'　定位采样 ':'　感知帧 ')+(age==null?'未知':age.toFixed(1)+' ms');
  buttons.forEach(([b,s],j)=>b.classList.toggle('picked',s<=t&&(!buttons[j+1]||buttons[j+1][1]>t)));
 }
 $('slider').max=last;$('slider').oninput=ev=>draw(+ev.target.value);

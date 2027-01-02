@@ -1,0 +1,50 @@
+# 仅用于模拟器。虚拟舵机的通道、安装偏移、开合角与时序读取 servo.yaml 的 simulation 段。
+radius: 0.25
+half_height: 0.12
+generated_templates: true
+preflight_s: 120.0
+session_timeout_s: 430
+gui: {x: 25, y: 25, width: 1240, height: 790}
+camera:
+  image_topic: /usb_cam/image_raw
+  info_topic: /usb_cam/camera_info
+  frame_id: camera_optical_frame
+  width: 640
+  height: 640
+  focal_px: 320.0
+  period_s: 0.119
+fast:
+  step_s: 0.025
+  landing_speed: 0.36
+  response: 0.36
+  pose_gain: 2.0            # 快速仿真中跟随定点参考的位置增益，1/s
+  command_timeout_s: 0.20
+  contact_s: 0.30
+  fault_delay_s: 5.0
+offline:
+  step_s: 0.10
+  image_stride: 2
+  min_camera_z: 0.40
+  landing_speed: 0.40
+sitl:
+  spawn_z: 0.0555
+  # SITL 与实际飞控的差异覆盖项。删除某个键后沿用 mission.yaml。
+  mission: {land_height: 0.22, liftoff_z: 0.02}
+  guidance: {position_gain: 1.85, horizontal_damping: 1.35, horizontal_limit: 0.60}
+  range:
+    topic: /floor_range
+    scan_topic: /v9/floor_scan
+    xyz: [0.18, 0.0, -0.042]
+    ground_range: 0.013
+    rays: 15
+    fov: 0.88
+    hz: 50.0
+    min_m: 0.003
+    max_m: 6.0
+    noise_m: 0.0003
+    consistency_m: 0.012
+  # FLU 转 FRD 后同时传给 PX4 的测距杆臂参数
+  px4_lidar_flu: [0.28, 0.0, 0.22]
+  hover_thrust: 0.706
+  land_speed: 0.60
+  land_crawl: 0.30

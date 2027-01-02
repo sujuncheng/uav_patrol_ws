@@ -4,13 +4,17 @@
   <arg name="world" default="$(arg log_dir)/patrol.world"/>
   <arg name="x"/>
   <arg name="y"/>
+  <arg name="z"/>
+  <arg name="yaw"/>
   <arg name="gui" default="false"/>
   <arg name="keep_open" default="false"/>
+  <remap from="/mavros/local_position/pose" to="$(env V9_POSE)"/>
   <include file="$(find uav_sim)/launch/sim.launch">
     <arg name="world" value="$(arg world)"/>
     <arg name="x" value="$(arg x)"/>
     <arg name="y" value="$(arg y)"/>
-    <arg name="z" value="0.0555"/>
+    <arg name="z" value="$(arg z)"/>
+    <arg name="Y" value="$(arg yaw)"/>
     <arg name="sdf" value="$(arg log_dir)/iris.sdf"/>
     <arg name="interactive" value="false"/>
     <arg name="gui" value="false"/>

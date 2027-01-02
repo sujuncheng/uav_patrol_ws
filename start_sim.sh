@@ -5,6 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 usage() {
     cat <<'HELP'
 bash start_sim.sh [--task 'airport north'] [--seed N] [--objects FILE] [--config FILE]
+    --config-dir DIR   替换整套巡防配置，默认读取工作空间的 config
     不带模式参数       快速 ROS 运动学仿真
     --gui              PX4 SITL + Gazebo 窗口，自动跑任务
     --headless | --sitl  PX4 SITL + Gazebo 后台仿真
@@ -22,6 +23,9 @@ keep=false
 fault=none
 while (( $# )); do
     case "$1" in
+        --config-dir)
+            [[ -d "${2:-}" ]] || { usage; exit 2; }
+            PATROL_CONFIG_DIR="$(realpath "$2")"; shift ;;
         --config|--objects|--task|--seed)
             [[ -n "${2:-}" ]] || { usage; exit 2; }
             field_args+=("$1" "$2"); shift ;;
@@ -58,12 +62,22 @@ if [[ "$mode" != --generate-only ]]; then
     [[ -r devel/setup.bash ]] || { echo "请先运行 bash build.sh" >&2; exit 2; }
     source devel/setup.bash
 fi
+export PATROL_CONFIG_DIR="${PATROL_CONFIG_DIR:-$PWD/config}"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONUNBUFFERED=1
 mkdir -p logs
 run="$(mktemp -d "$PWD/logs/sim_$(date +%Y%m%d_%H%M%S)_XXXX")"
 echo "日志 $run"
 python3 scripts/scene.py "$run" "${field_args[@]}"
 if [[ "$mode" == --generate-only ]]; then exit 0; fi
+if [[ "$mode" != --world-only ]]; then
+    check=--sim
+    if [[ "$mode" == --sitl ]]; then check=--sitl; fi
+    python3 -m patrol_mission.configuration "$check" --run-dir "$run"
+    read -r spawn_z rx ry rz hover land crawl session_timeout < "$run/sitl.txt"
+    export V9_SESSION_TIMEOUT="$session_timeout"
+    read -r V9_VELOCITY V9_STATE V9_READY V9_LAND V9_POSE V9_POSE_REF V9_TOUCHDOWN < "$run/topics.txt"
+    export V9_VELOCITY V9_STATE V9_READY V9_LAND V9_POSE V9_POSE_REF V9_TOUCHDOWN
+fi
 
 unset ROS_HOSTNAME ROS_NAMESPACE http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
 export ROS_IP=127.0.0.1 ROS_MASTER_URI=http://127.0.0.1:11311
@@ -84,20 +98,16 @@ case "$mode" in
         source "$classic/setup_gazebo.bash" "$px4" "$build" >/dev/null
         export ROS_PACKAGE_PATH="$ROS_PACKAGE_PATH:$px4:$classic/sitl_gazebo-classic"
         rospack find uav_sim >/dev/null
-        export PX4_PARAM_EKF2_RNG_POS_X=0.28 PX4_PARAM_EKF2_RNG_POS_Z=-0.22
-        export PX4_PARAM_MPC_THR_HOVER=0.706
-        export PX4_PARAM_MPC_LAND_SPEED=0.6 PX4_PARAM_MPC_LAND_CRWL=0.30
-        read -r x y < "$run/spawn.txt"
-        launch=(sitl.launch "gui:=$gui" "keep_open:=$keep" "x:=$x" "y:=$y") ;;
+        export PX4_PARAM_EKF2_RNG_POS_X="$rx" PX4_PARAM_EKF2_RNG_POS_Y="$ry" PX4_PARAM_EKF2_RNG_POS_Z="$rz"
+        export PX4_PARAM_MPC_THR_HOVER="$hover"
+        export PX4_PARAM_MPC_LAND_SPEED="$land" PX4_PARAM_MPC_LAND_CRWL="$crawl"
+        read -r x y yaw < "$run/spawn.txt"
+        launch=(sitl.launch "gui:=$gui" "keep_open:=$keep" "x:=$x" "y:=$y" "z:=$spawn_z" "yaw:=$yaw") ;;
 esac
 export GAZEBO_IP=127.0.0.1 GAZEBO_MASTER_URI=http://127.0.0.1:11355 GAZEBO_MODEL_DATABASE_URI=""
 export PYTHONPATH="$(python3 -m site --user-site):$PYTHONPATH"
 if [[ -z "${XAUTHORITY:-}" && -f "$HOME/.Xauthority" ]]; then export XAUTHORITY="$HOME/.Xauthority"; fi
 export HOME="$run" V9_GUI="$gui" V9_ISOLATED=patrol
-if [[ "$gui" == true ]]; then
-    mkdir -p "$run/.gazebo"
-    printf '[geometry]\nx=25\ny=25\nwidth=1240\nheight=790\n' >"$run/.gazebo/gui.ini"
-fi
 
 # Isolate PX4 sockets, ROS master, Gazebo transport and the PID tree.
 unshare -Urnpfm --kill-child --mount-proc --propagation private \

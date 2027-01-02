@@ -2,6 +2,10 @@
 import math
 import tempfile
 import unittest
+if __package__:
+    from .visual_case import VisualCase
+else:
+    from visual_case import VisualCase
 
 import cv2
 import numpy as np
@@ -16,7 +20,7 @@ def field_from_camera(x, y, z, yaw):
 
 
 @unittest.skipUnless(hasattr(cv2, "QRCodeEncoder_create"), "OpenCV QR encoder required")
-class SceneTest(unittest.TestCase):
+class SceneTest(VisualCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
